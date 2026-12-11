@@ -312,7 +312,7 @@ func TestDeniedAndGate(t *testing.T) {
 		t.Errorf("deny: %v", u)
 	}
 	e.up.deny = false
-	e.p.Gate = func(context.Context, identity.Identity) error { return &UserError{Msg: "bot は不可"} }
+	e.p.Gate = func(context.Context, identity.Identity, string) error { return &UserError{Msg: "bot は不可"} }
 	e.c.Get(e.authorizeURL(nil))
 	resp, _ := e.c.PostForm(e.srv.URL+"/authorize", url.Values{"handle": {"@okin@mi.example"}})
 	b, _ := io.ReadAll(resp.Body)

@@ -88,7 +88,7 @@ func (c *Client) checkSecret(s string) bool {
 }
 
 // Gate decides whether a person may sign in (abuse gates, deny list).
-type Gate func(ctx context.Context, id identity.Identity) error
+type Gate func(ctx context.Context, id identity.Identity, sub string) error
 
 // Provider is the OpenID Provider.
 type Provider struct {

@@ -42,3 +42,16 @@ template = "{user}={host}"
 # ホストごとの上書き。{host} を含まないテンプレートは1ホストまで
 # [localpart.hosts]
 # "mi.okin-jp.net" = "{user}"
+
+# 対象サーバー。mode = "open"(既定)か "allowlist"。deny は常に有効。"*.example" でサブドメインも
+[servers]
+mode = "open"
+allow = []
+deny = []
+
+# 新規作成の関門。0 か false で無効
+[gates]
+reject_bots = true
+min_account_age_days = 7
+per_host_per_day = 3
+global_per_hour = 30

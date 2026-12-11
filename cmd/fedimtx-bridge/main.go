@@ -22,6 +22,7 @@ import (
 	"time"
 
 	"gitlab.com/okin-jp-group/fedimtx-bridge/internal/config"
+	"gitlab.com/okin-jp-group/fedimtx-bridge/internal/gate"
 	"gitlab.com/okin-jp-group/fedimtx-bridge/internal/identity"
 	"gitlab.com/okin-jp-group/fedimtx-bridge/internal/keys"
 	"gitlab.com/okin-jp-group/fedimtx-bridge/internal/netguard"
@@ -167,6 +168,20 @@ func serve(args []string, checkOnly bool) error {
 		Claims:    identity.Options{Birthdate: cfg.Claims.Birthdate, Locale: cfg.Claims.Locale},
 		Resolver:  notYet{},
 		Stateless: cfg.Server.Mode == config.ModeStateless,
+	}
+	g := gate.New(gate.Config{
+		Allowlist:     cfg.Servers.Mode == "allowlist",
+		Allow:         cfg.Servers.Allow,
+		Deny:          cfg.Servers.Deny,
+		RejectBots:    *cfg.Gates.RejectBots,
+		MinAgeDays:    *cfg.Gates.MinAccountAgeDays,
+		PerHostPerDay: *cfg.Gates.PerHostPerDay,
+		GlobalPerHour: *cfg.Gates.GlobalPerHour,
+	})
+	// Stateless cannot tell a new person from a returning one, so every
+	// login passes the gates; a returning person is counted once per window.
+	p.Gate = func(ctx context.Context, id identity.Identity, sub string) error {
+		return g.Check(ctx, id, sub, true)
 	}
 	hc := netguard.Client(netguard.Options{}, nil)
 	clientID := cfg.Server.Issuer + "/client"

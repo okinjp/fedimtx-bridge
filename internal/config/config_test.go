@@ -45,6 +45,9 @@ func TestDefaults(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	if !*c.Gates.RejectBots || *c.Gates.MinAccountAgeDays != 7 || *c.Gates.PerHostPerDay != 3 || *c.Gates.GlobalPerHour != 30 || c.Servers.Mode != "open" {
+		t.Fatalf("gate defaults %+v", c.Gates)
+	}
 	if c.Server.Listen != "127.0.0.1:8080" || c.Server.Mode != ModeStateless {
 		t.Fatalf("%+v", c.Server)
 	}
@@ -92,5 +95,18 @@ func TestLocalpartHosts(t *testing.T) {
 	}
 	if c.Localpart.For("mi.okin-jp.net") != "{user}" || c.Localpart.For("x") != "{user}={host}" {
 		t.Fatalf("%+v", c.Localpart)
+	}
+}
+
+func TestGatesOff(t *testing.T) {
+	c, err := load(t, base+"\n[gates]\nreject_bots = false\nper_host_per_day = 0\n")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if *c.Gates.RejectBots || *c.Gates.PerHostPerDay != 0 || *c.Gates.GlobalPerHour != 30 {
+		t.Fatalf("%+v", c.Gates)
+	}
+	if _, err := load(t, base+"\n[servers]\nmode = \"allowlist\"\n"); err == nil {
+		t.Error("empty allowlist accepted")
 	}
 }

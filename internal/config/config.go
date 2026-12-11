@@ -27,7 +27,31 @@ type Config struct {
 	Keys      Keys      `toml:"keys"`
 	Clients   []Client  `toml:"clients"`
 	Claims    Claims    `toml:"claims"`
+	Servers   Servers   `toml:"servers"`
+	Gates     Gates     `toml:"gates"`
 	Localpart Localpart `toml:"localpart"`
+}
+
+// Servers is which upstream servers may be used (spec 6).
+type Servers struct {
+	Mode  string   `toml:"mode"`  // "open" (default) or "allowlist"
+	Allow []string `toml:"allow"` // host or "*.suffix"
+	Deny  []string `toml:"deny"`  // always applied
+}
+
+// Gates are the abuse gates for new people (spec 6). Unset keeps the
+// default; 0 or false turns one off.
+type Gates struct {
+	RejectBots        *bool `toml:"reject_bots"`          // default true
+	MinAccountAgeDays *int  `toml:"min_account_age_days"` // default 7
+	PerHostPerDay     *int  `toml:"per_host_per_day"`     // default 3
+	GlobalPerHour     *int  `toml:"global_per_hour"`      // default 30
+}
+
+func setDefault[T any](p **T, v T) {
+	if *p == nil {
+		*p = &v
+	}
 }
 
 // Claims turns on the claims that are off by default (spec 10).
@@ -144,6 +168,29 @@ func (c *Config) Validate() error {
 	}
 	if c.Server.Mode != ModeStateless && c.Keys.UpstreamKeyFile == "" {
 		errs = append(errs, errors.New("keys.upstream_key_file is required outside stateless mode"))
+	}
+	switch c.Servers.Mode {
+	case "":
+		c.Servers.Mode = "open"
+	case "open", "allowlist":
+	default:
+		errs = append(errs, fmt.Errorf("servers.mode: %q is not open or allowlist", c.Servers.Mode))
+	}
+	if c.Servers.Mode == "allowlist" && len(c.Servers.Allow) == 0 {
+		errs = append(errs, errors.New("servers.allow: allowlist mode needs at least one host"))
+	}
+	setDefault(&c.Gates.RejectBots, true)
+	setDefault(&c.Gates.MinAccountAgeDays, 7)
+	setDefault(&c.Gates.PerHostPerDay, 3)
+	setDefault(&c.Gates.GlobalPerHour, 30)
+	for name, v := range map[string]int{
+		"min_account_age_days": *c.Gates.MinAccountAgeDays,
+		"per_host_per_day":     *c.Gates.PerHostPerDay,
+		"global_per_hour":      *c.Gates.GlobalPerHour,
+	} {
+		if v < 0 {
+			errs = append(errs, fmt.Errorf("gates.%s must not be negative", name))
+		}
 	}
 	if c.Localpart.Template == "" {
 		c.Localpart.Template = "{user}={host}"

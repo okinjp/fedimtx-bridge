@@ -200,14 +200,14 @@ func (p *Provider) callback(w http.ResponseWriter, r *http.Request) {
 		p.page(w, http.StatusBadGateway, pageData{Error: userMessage(err, "サーバーでのログインを確認できませんでした。")})
 		return
 	}
+	sub := identity.Sub(p.SubKey, id.Host, id.ID)
 	if p.Gate != nil {
-		if err := p.Gate(r.Context(), id); err != nil {
+		if err := p.Gate(r.Context(), id, sub); err != nil {
 			slog.Info("login refused", "acct", id.Acct(), "err", err)
 			p.page(w, http.StatusForbidden, pageData{Error: userMessage(err, "このアカウントではログインできません。")})
 			return
 		}
 	}
-	sub := identity.Sub(p.SubKey, id.Host, id.ID)
 	c := code{
 		ClientID: f.ClientID, RedirectURI: f.RedirectURI, Challenge: f.Challenge, Nonce: f.Nonce,
 		Scopes: f.Scopes, Sub: sub, AuthTime: p.now().Unix(),
