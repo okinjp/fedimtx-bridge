@@ -119,9 +119,10 @@ func TestGatesAndHold(t *testing.T) {
 	if err := e.st.ApproveHost(ctx, "h.example"); err != nil {
 		t.Fatal(err)
 	}
-	// The gate window is still full in memory, so this attempt holds the
-	// host again; that is the documented shape (approval is not a quota
-	// reset). A different host is unaffected either way.
+	// Approval resets the host window: the new person may join now.
+	if _, err := e.svc.Login(ctx, target("h.example"), "miauth", id("h.example", "c", "c", "t")); err != nil {
+		t.Errorf("new person after approval: %v", err)
+	}
 	if _, err := e.svc.Login(ctx, target("other.example"), "miauth", id("other.example", "c", "c", "t")); err != nil {
 		t.Errorf("other host refused: %v", err)
 	}

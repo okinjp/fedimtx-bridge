@@ -127,6 +127,15 @@ func (g *Gate) count(host, sub string) error {
 	return nil
 }
 
+// ResetHost clears a host's creation window. Admin approval of a held
+// host uses it, so approval actually lets new people in instead of the
+// still-full window holding the host again at once (spec 6).
+func (g *Gate) ResetHost(host string) {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	delete(g.host, host)
+}
+
 func prune(m map[string]time.Time, now time.Time, window time.Duration) {
 	for k, t := range m {
 		if now.Sub(t) >= window {

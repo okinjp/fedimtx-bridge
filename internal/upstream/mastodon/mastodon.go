@@ -186,6 +186,14 @@ type Account struct {
 	Source struct {
 		Language string `json:"language"`
 	} `json:"source"`
+	// Liveness fields (spec 8): state on verify_credentials with
+	// allow_nonfunctional, suspended/memorial on public lookup.
+	Suspended bool `json:"suspended"`
+	Memorial  bool `json:"memorial"`
+	State     *struct {
+		Functional bool   `json:"functional"`
+		ErrorCode  string `json:"error_code"`
+	} `json:"state"`
 }
 
 var hrefRe = regexp.MustCompile(`href="([^"]+)"`)

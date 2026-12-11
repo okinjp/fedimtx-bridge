@@ -26,6 +26,7 @@ import (
 	"gitlab.com/okin-jp-group/fedimtx-bridge/internal/gate"
 	"gitlab.com/okin-jp-group/fedimtx-bridge/internal/identity"
 	"gitlab.com/okin-jp-group/fedimtx-bridge/internal/keys"
+	"gitlab.com/okin-jp-group/fedimtx-bridge/internal/liveness"
 	"gitlab.com/okin-jp-group/fedimtx-bridge/internal/netguard"
 	"gitlab.com/okin-jp-group/fedimtx-bridge/internal/oidc"
 	"gitlab.com/okin-jp-group/fedimtx-bridge/internal/resolve"
@@ -237,8 +238,9 @@ func serve(args []string, checkOnly bool) error {
 		"misskey-oauth2": &misskey.OAuth2{HTTP: hc, ClientID: clientID},
 		"mastodon":       &mastodon.Mastodon{HTTP: hc, Apps: appStore, AppName: cfg.Server.Name, Website: cfg.Server.Issuer},
 	}
+	var svc *account.Service
 	if st != nil {
-		svc := &account.Service{
+		svc = &account.Service{
 			Store: st, Gate: g, SubKey: sym[cfg.Keys.SubKeyFile],
 			Localpart: p.Localpart,
 			Revoke: func(ctx context.Context, t oidc.Target, token string) error {
@@ -266,6 +268,15 @@ func serve(args []string, checkOnly bool) error {
 	}
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
+	if svc != nil {
+		checker := &liveness.Checker{
+			Store: st, HTTP: hc,
+			GracePeriod: time.Duration(*cfg.Liveness.GraceDays) * 24 * time.Hour,
+			HostDelay:   time.Second,
+			Recompute:   svc.RecomputeState,
+		}
+		go checker.Run(ctx)
+	}
 	go func() {
 		<-ctx.Done()
 		sctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)

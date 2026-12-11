@@ -25,6 +25,7 @@ type User struct {
 	Name          *string   `json:"name"`
 	AvatarURL     *string   `json:"avatarUrl"`
 	IsBot         bool      `json:"isBot"`
+	IsDeleted     bool      `json:"isDeleted"`
 	IsLocked      bool      `json:"isLocked"`
 	CreatedAt     time.Time `json:"createdAt"`
 	UpdatedAt     *string   `json:"updatedAt"`

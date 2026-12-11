@@ -700,6 +700,27 @@ func (s *Store) IsHeld(ctx context.Context, host string) (bool, error) {
 	return approved == 0, nil
 }
 
+// HoldInfo reports whether host is held, or was held and approved since.
+// An approved record is consumed by the next new-person login, which
+// resets the creation window (see gate.ResetHost).
+func (s *Store) HoldInfo(ctx context.Context, host string) (held, approved bool, err error) {
+	var approvedAt int64
+	err = s.db.QueryRowContext(ctx, s.q(`SELECT approved_at FROM held_hosts WHERE host = ?`), host).Scan(&approvedAt)
+	if err == sql.ErrNoRows {
+		return false, false, nil
+	}
+	if err != nil {
+		return false, false, err
+	}
+	return approvedAt == 0, approvedAt != 0, nil
+}
+
+// ClearHold removes a hold record (approval consumed).
+func (s *Store) ClearHold(ctx context.Context, host string) error {
+	_, err := s.db.ExecContext(ctx, s.q(`DELETE FROM held_hosts WHERE host = ?`), host)
+	return err
+}
+
 // HoldHost pauses new-person creation from host. Holding an approved host
 // holds it again; the approval is cleared.
 func (s *Store) HoldHost(ctx context.Context, host, reason string) error {

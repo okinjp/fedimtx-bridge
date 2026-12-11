@@ -110,9 +110,15 @@ func (s *Service) loginExisting(ctx context.Context, t oidc.Target, method strin
 }
 
 func (s *Service) loginNew(ctx context.Context, t oidc.Target, method string, id identity.Identity) (oidc.AuthResult, error) {
-	held, err := s.Store.IsHeld(ctx, id.Host)
+	held, approved, err := s.Store.HoldInfo(ctx, id.Host)
 	if err != nil {
 		return oidc.AuthResult{}, err
+	}
+	if approved {
+		// Admin approval consumed: fresh creation window for this host.
+		s.Gate.ResetHost(id.Host)
+		_ = s.Store.ClearHold(ctx, id.Host)
+		_ = s.Store.Audit(ctx, "host_approved", "", id.Acct(), "")
 	}
 	if held {
 		return oidc.AuthResult{}, &oidc.UserError{Msg: "このサーバーからの新規登録は現在保留中です。管理者の承認をお待ちください。"}
