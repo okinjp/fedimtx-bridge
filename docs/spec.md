@@ -1,6 +1,6 @@
-# Fediverse OIDC ブリッジ 仕様書 v1.2
+# Fediverse OIDC ブリッジ 仕様書 v1.3
 
-2026-12-11 確定版(v1.2: Misskey・Mastodon・Tuwunel 2.1.0 のソース確認と上流トークン revoke 方針を反映)。経緯と実測の記録は fedi-oidc-bridge.md(追記ログ)にある。
+2026-12-11 確定版(v1.2: Misskey・Mastodon・Tuwunel 2.1.0 のソース確認と上流トークン revoke 方針を反映。v1.3: stateless の関門と正規ホストの検証を追記)。経緯と実測の記録は fedi-oidc-bridge.md(追記ログ)にある。
 
 ## 1. 目的と範囲
 - Misskey・Mastodon 系のアカウントで本人確認し、下流には普通の OpenID Connect Provider(OP)として見せる
@@ -37,6 +37,8 @@
 - キーは (正規ホスト, 上流内部 ID)。Misskey は user.id、Mastodon は account.id
 - website クレーム: Mastodon は fields[] のうち verified_at が null でない最初のもの。value は HTML なので a 要素の href を取る(source.fields には生の値がある)。Misskey は verifiedLinks(URL 文字列の配列、詳細ユーザー情報に含まれる)の先頭
 - 正規ホストは WebFinger の subject のホスト(Mastodon の LOCAL_DOMAIN 側)。小文字化と punycode 化
+  - ログイン後にサーバーの WebFinger で subject を引き、サーバーと違うドメインなら、そのドメインの WebFinger がこのサーバーを指すことを確かめる(往復しなければ拒否。他ドメインの名乗りを防ぐ)。Misskey はサーバーのホスト
+  - 一時的な失敗(429・5xx・接続失敗)ではサーバーのホストに逃がさずログインを断る(同じ人に別の sub ができるため)
 - ログイン時に acct が一致しても内部 ID が違えば別人として拒否し、管理者に通知(ドメイン再取得による乗っ取り対策)
 
 ### sub
@@ -63,6 +65,7 @@
   - ホストあたり 3件/日、全体 30件/時
   - 超えたホストは自動保留し、管理者が承認
 - レート制限カウンタは消えても困らないキャッシュ扱い(ノード内メモリ、任意で共有)
+- stateless は新規と再ログインを見分けられないので、毎回のログインに対象サーバーの方針・bot・作成日だけをかける。件数制限と自動保留は DB モードだけ(2026-12-11 ユーザー確認)
 
 ## 7. SSRF 対策
 - https・443 番のみ
