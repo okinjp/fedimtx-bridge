@@ -23,9 +23,34 @@ const (
 
 // Config is the whole configuration file. Every node gets the same file.
 type Config struct {
-	Server  Server   `toml:"server"`
-	Keys    Keys     `toml:"keys"`
-	Clients []Client `toml:"clients"`
+	Server    Server    `toml:"server"`
+	Keys      Keys      `toml:"keys"`
+	Clients   []Client  `toml:"clients"`
+	Claims    Claims    `toml:"claims"`
+	Localpart Localpart `toml:"localpart"`
+}
+
+// Claims turns on the claims that are off by default (spec 10).
+type Claims struct {
+	Birthdate bool `toml:"birthdate"`
+	Locale    bool `toml:"locale"`
+}
+
+// Localpart decides the Matrix localpart sent as the username claim (spec 11).
+// Changing it only affects accounts created afterwards.
+type Localpart struct {
+	// Template is used for every host not in Hosts. Default "{user}={host}".
+	Template string `toml:"template"`
+	// Hosts maps a canonical host to its own template.
+	Hosts map[string]string `toml:"hosts"`
+}
+
+// For returns the template for host.
+func (l Localpart) For(host string) string {
+	if t, ok := l.Hosts[host]; ok {
+		return t
+	}
+	return l.Template
 }
 
 type Server struct {
@@ -115,6 +140,10 @@ func (c *Config) Validate() error {
 	if c.Server.Mode != ModeStateless && c.Keys.UpstreamKeyFile == "" {
 		errs = append(errs, errors.New("keys.upstream_key_file is required outside stateless mode"))
 	}
+	if c.Localpart.Template == "" {
+		c.Localpart.Template = "{user}={host}"
+	}
+	errs = append(errs, c.Localpart.validate()...)
 	seen := map[string]bool{}
 	for i, cl := range c.Clients {
 		switch {
@@ -170,4 +199,37 @@ func ReadSymmetricKey(path string) ([]byte, error) {
 		return nil, fmt.Errorf("%s: %w", path, err)
 	}
 	return k, nil
+}
+
+// Two hosts must never map one username to the same localpart, so the
+// default template needs {host} and only one host may go without it.
+func (l Localpart) validate() []error {
+	var errs []error
+	check := func(name, t string) {
+		if !strings.Contains(t, "{user}") {
+			errs = append(errs, fmt.Errorf("%s: template must contain {user}: %q", name, t))
+		}
+		rest := strings.NewReplacer("{user}", "", "{host}", "").Replace(t)
+		if strings.ContainsAny(rest, "{}") {
+			errs = append(errs, fmt.Errorf("%s: only {user} and {host} are allowed: %q", name, t))
+		}
+	}
+	check("localpart.template", l.Template)
+	if !strings.Contains(l.Template, "{host}") {
+		errs = append(errs, errors.New("localpart.template must contain {host}"))
+	}
+	var bare []string
+	for h, t := range l.Hosts {
+		check("localpart.hosts."+h, t)
+		if h != strings.ToLower(h) {
+			errs = append(errs, fmt.Errorf("localpart.hosts: host must be lower case: %q", h))
+		}
+		if !strings.Contains(t, "{host}") {
+			bare = append(bare, h)
+		}
+	}
+	if len(bare) > 1 {
+		errs = append(errs, fmt.Errorf("localpart.hosts: only one host may use a template without {host}, got %v", bare))
+	}
+	return errs
 }

@@ -17,12 +17,15 @@ import (
 	"net/http"
 	"os"
 	"os/signal"
+	"strings"
 	"syscall"
 	"time"
 
 	"gitlab.com/okin-jp-group/fedimtx-bridge/internal/config"
+	"gitlab.com/okin-jp-group/fedimtx-bridge/internal/identity"
 	"gitlab.com/okin-jp-group/fedimtx-bridge/internal/keys"
 	"gitlab.com/okin-jp-group/fedimtx-bridge/internal/oidc"
+	"gitlab.com/okin-jp-group/fedimtx-bridge/internal/seal"
 )
 
 func main() {
@@ -99,15 +102,30 @@ func serve(args []string, checkOnly bool) error {
 	if err != nil {
 		return err
 	}
+	sym := map[string][]byte{}
 	for _, f := range []string{cfg.Keys.CookieKeyFile, cfg.Keys.CodeKeyFile, cfg.Keys.SubKeyFile} {
-		if _, err := config.ReadSymmetricKey(f); err != nil {
+		k, err := config.ReadSymmetricKey(f)
+		if err != nil {
 			return err
 		}
+		sym[f] = k
 	}
 	if cfg.Server.Mode != config.ModeStateless {
 		if _, err := config.ReadSymmetricKey(cfg.Keys.UpstreamKeyFile); err != nil {
 			return err
 		}
+	}
+	clients := map[string]*oidc.Client{}
+	for _, cl := range cfg.Clients {
+		b, err := os.ReadFile(cl.SecretFile)
+		if err != nil {
+			return err
+		}
+		sec := strings.TrimSpace(string(b))
+		if len(sec) < 32 {
+			return fmt.Errorf("client %s: secret must be at least 32 characters (secretgen makes one)", cl.ID)
+		}
+		clients[cl.ID] = &oidc.Client{ID: cl.ID, Secret: []byte(sec), RedirectURIs: cl.RedirectURIs}
 	}
 	now := time.Now()
 	if _, err := ks.Active(now); err != nil {
@@ -124,8 +142,31 @@ func serve(args []string, checkOnly bool) error {
 		return fmt.Errorf("mode %q is not implemented yet", cfg.Server.Mode)
 	}
 
+	flowSealer, err := seal.New(sym[cfg.Keys.CookieKeyFile])
+	if err != nil {
+		return err
+	}
+	codeSealer, err := seal.New(sym[cfg.Keys.CodeKeyFile])
+	if err != nil {
+		return err
+	}
+	lp := cfg.Localpart
+	p := &oidc.Provider{
+		Issuer:  cfg.Server.Issuer,
+		Keys:    ks,
+		Clients: clients,
+		Flow:    flowSealer,
+		Code:    codeSealer,
+		SubKey:  sym[cfg.Keys.SubKeyFile],
+		Localpart: func(id identity.Identity) string {
+			return identity.Localpart(lp.For(id.Host), id.Username, id.Host)
+		},
+		Claims:    identity.Options{Birthdate: cfg.Claims.Birthdate, Locale: cfg.Claims.Locale},
+		Resolver:  notYet{},
+		Upstreams: map[string]oidc.Upstream{},
+	}
 	mux := http.NewServeMux()
-	(&oidc.Handler{Discovery: oidc.NewDiscovery(cfg.Server.Issuer), Keys: ks, Now: time.Now}).Register(mux)
+	p.Register(mux)
 	srv := &http.Server{
 		Addr:              cfg.Server.Listen,
 		Handler:           mux,
@@ -148,4 +189,11 @@ func serve(args []string, checkOnly bool) error {
 		return err
 	}
 	return nil
+}
+
+// notYet stands in until the upstream methods land (M3).
+type notYet struct{}
+
+func (notYet) Resolve(context.Context, string) (oidc.Target, error) {
+	return oidc.Target{}, &oidc.UserError{Msg: "上流サーバーへのログインはまだ実装されていません。"}
 }

@@ -28,3 +28,15 @@ created = 2027-01-01T00:00:00Z
 id = "fedi-bridge"
 secret_file = "/etc/fedimtx-bridge/clients/fedi-bridge.secret"
 redirect_uris = ["https://fediu.casa/_tuwunel/sso/callback/fedi-bridge"]
+
+# 既定オフのクレーム
+[claims]
+birthdate = false   # Misskey の誕生日(誰にでも公開されている値)
+locale = false
+
+# Matrix の localpart(username クレーム)。変更は新規作成にだけ効く
+[localpart]
+template = "{user}={host}"
+# ホストごとの上書き。{host} を含まないテンプレートは1ホストまで
+# [localpart.hosts]
+# "mi.okin-jp.net" = "{user}"

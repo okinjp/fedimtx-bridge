@@ -60,6 +60,9 @@ func TestRejects(t *testing.T) {
 		"duplicate client": base + "\n[[clients]]\nid = \"fedi-bridge\"\nsecret_file = \"y\"\nredirect_uris = [\"https://a.example/cb\"]\n",
 		"no signing key":   strings.Replace(base, "[[keys.signing]]\nfile = \"k.pem\"\ncreated = 2027-01-01T00:00:00Z\n", "", 1),
 	}
+	cases["bare default"] = base + "\n[localpart]\ntemplate = \"{user}\"\n"
+	cases["two bare hosts"] = base + "\n[localpart.hosts]\n\"a.example\" = \"{user}\"\n\"b.example\" = \"x.{user}\"\n"
+	cases["unknown placeholder"] = base + "\n[localpart]\ntemplate = \"{user}={host}{id}\"\n"
 	cases["db mode no key"] = strings.Replace(base, "issuer = ", "mode = \"sqlite\"\nissuer = ", 1)
 	for name, body := range cases {
 		if _, err := load(t, body); err == nil {
@@ -79,5 +82,15 @@ func TestSymmetricKey(t *testing.T) {
 	os.WriteFile(short, []byte("AAAA"), 0o600)
 	if _, err := ReadSymmetricKey(short); err == nil {
 		t.Error("short key accepted")
+	}
+}
+
+func TestLocalpartHosts(t *testing.T) {
+	c, err := load(t, base+"\n[localpart.hosts]\n\"mi.okin-jp.net\" = \"{user}\"\n")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if c.Localpart.For("mi.okin-jp.net") != "{user}" || c.Localpart.For("x") != "{user}={host}" {
+		t.Fatalf("%+v", c.Localpart)
 	}
 }

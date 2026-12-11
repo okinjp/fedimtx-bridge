@@ -1,0 +1,312 @@
+package oidc
+
+import (
+	"encoding/base64"
+	"errors"
+	"gitlab.com/okin-jp-group/fedimtx-bridge/internal/identity"
+	"html/template"
+	"log/slog"
+	"net/http"
+	"net/url"
+	"strings"
+)
+
+// flow is the in-progress login, kept in an encrypted cookie for FlowTTL.
+type flow struct {
+	ClientID    string            `json:"c"`
+	RedirectURI string            `json:"r"`
+	State       string            `json:"s,omitempty"`
+	Nonce       string            `json:"n,omitempty"`
+	Challenge   string            `json:"pk"`
+	Scopes      []string          `json:"sc"`
+	Target      *Target           `json:"t,omitempty"`
+	Up          map[string]string `json:"up,omitempty"`
+}
+
+// code is the authorization code, a sealed self-contained token (CodeTTL).
+type code struct {
+	ClientID    string         `json:"c"`
+	RedirectURI string         `json:"r"`
+	Challenge   string         `json:"pk"`
+	Nonce       string         `json:"n,omitempty"`
+	Scopes      []string       `json:"sc"`
+	Sub         string         `json:"sub"`
+	AuthTime    int64          `json:"at"`
+	UserInfo    map[string]any `json:"ui"`
+}
+
+const (
+	flowPurpose = "fedimtx-bridge/flow/v1"
+	codePurpose = "fedimtx-bridge/code/v1"
+)
+
+func (p *Provider) cookieName() string {
+	if p.Insecure {
+		return "fmb-flow"
+	}
+	return "__Host-fmb-flow"
+}
+
+func (p *Provider) setFlow(w http.ResponseWriter, f *flow) error {
+	v, err := p.Flow.Seal(flowPurpose, f, FlowTTL)
+	if err != nil {
+		return err
+	}
+	http.SetCookie(w, &http.Cookie{
+		Name: p.cookieName(), Value: v, Path: "/", MaxAge: int(FlowTTL.Seconds()),
+		HttpOnly: true, Secure: !p.Insecure, SameSite: http.SameSiteLaxMode,
+	})
+	return nil
+}
+
+func (p *Provider) clearFlow(w http.ResponseWriter) {
+	http.SetCookie(w, &http.Cookie{
+		Name: p.cookieName(), Value: "", Path: "/", MaxAge: -1,
+		HttpOnly: true, Secure: !p.Insecure, SameSite: http.SameSiteLaxMode,
+	})
+}
+
+func (p *Provider) getFlow(r *http.Request) (*flow, bool) {
+	c, err := r.Cookie(p.cookieName())
+	if err != nil {
+		return nil, false
+	}
+	var f flow
+	if p.Flow.Open(flowPurpose, c.Value, &f) != nil {
+		return nil, false
+	}
+	return &f, true
+}
+
+// authorize validates the request and shows the handle form. Until client_id
+// and redirect_uri check out, errors are shown here and never redirected.
+func (p *Provider) authorize(w http.ResponseWriter, r *http.Request) {
+	q := r.URL.Query()
+	cl, ok := p.Clients[q.Get("client_id")]
+	if !ok {
+		p.page(w, http.StatusBadRequest, pageData{Error: "不明なクライアントです。"})
+		return
+	}
+	redirect := q.Get("redirect_uri")
+	if !cl.allows(redirect) {
+		p.page(w, http.StatusBadRequest, pageData{Error: "redirect_uri が登録されたものと一致しません。"})
+		return
+	}
+	f := &flow{ClientID: cl.ID, RedirectURI: redirect, State: q.Get("state"), Nonce: q.Get("nonce")}
+	fail := func(e, desc string) { redirectError(w, r, f, e, desc) }
+	switch {
+	case q.Has("request") || q.Has("request_uri"):
+		fail("request_not_supported", "")
+		return
+	case q.Get("response_type") != "code":
+		fail("unsupported_response_type", "only code is supported")
+		return
+	case q.Get("response_mode") != "" && q.Get("response_mode") != "query":
+		fail("invalid_request", "only response_mode=query is supported")
+		return
+	case q.Get("code_challenge_method") != "S256" || !validChallenge(q.Get("code_challenge")):
+		fail("invalid_request", "PKCE with S256 is required")
+		return
+	case len(f.Nonce) > 512 || len(f.State) > 1024:
+		fail("invalid_request", "state or nonce too long")
+		return
+	}
+	f.Challenge = q.Get("code_challenge")
+	f.Scopes = knownScopes(q.Get("scope"))
+	if !has(f.Scopes, "openid") {
+		fail("invalid_scope", "openid is required")
+		return
+	}
+	if q.Get("prompt") == "none" {
+		// Every login goes upstream, so there is never a silent one.
+		fail("login_required", "")
+		return
+	}
+	if err := p.setFlow(w, f); err != nil {
+		http.Error(w, "internal error", http.StatusInternalServerError)
+		return
+	}
+	p.page(w, http.StatusOK, pageData{Form: true, Handle: q.Get("login_hint")})
+}
+
+// login takes the handle and sends the browser upstream.
+func (p *Provider) login(w http.ResponseWriter, r *http.Request) {
+	if o := r.Header.Get("Origin"); o != "" && o != originOf(p.Issuer) {
+		http.Error(w, "cross-origin request", http.StatusForbidden)
+		return
+	}
+	f, ok := p.getFlow(r)
+	if !ok {
+		p.page(w, http.StatusBadRequest, pageData{Error: "ログインの有効期限が切れました。ログインし直してください。"})
+		return
+	}
+	r.Body = http.MaxBytesReader(w, r.Body, 4096)
+	input := strings.TrimSpace(r.PostFormValue("handle"))
+	if input == "" {
+		p.page(w, http.StatusOK, pageData{Form: true, Error: "アカウントかサーバーを入力してください。"})
+		return
+	}
+	t, err := p.Resolver.Resolve(r.Context(), input)
+	if err != nil {
+		p.page(w, http.StatusOK, pageData{Form: true, Handle: input, Error: userMessage(err, "このサーバーにはログインできません。")})
+		return
+	}
+	up, ok := p.Upstreams[t.Method]
+	if !ok {
+		p.page(w, http.StatusOK, pageData{Form: true, Handle: input, Error: "このサーバーの方式には対応していません。"})
+		return
+	}
+	dest, state, err := up.Start(r.Context(), t, p.callbackURL(t.Method))
+	if err != nil {
+		slog.Warn("upstream start failed", "host", t.Host, "method", t.Method, "err", err)
+		p.page(w, http.StatusOK, pageData{Form: true, Handle: input, Error: userMessage(err, "サーバーに接続できませんでした。")})
+		return
+	}
+	f.Target, f.Up = &t, state
+	if err := p.setFlow(w, f); err != nil {
+		http.Error(w, "internal error", http.StatusInternalServerError)
+		return
+	}
+	http.Redirect(w, r, dest, http.StatusSeeOther)
+}
+
+func (p *Provider) callbackURL(method string) string { return p.Issuer + "/callback/" + method }
+
+// callback finishes the upstream login and returns a code to the client.
+func (p *Provider) callback(w http.ResponseWriter, r *http.Request) {
+	f, ok := p.getFlow(r)
+	method := r.PathValue("method")
+	if !ok || f.Target == nil || f.Target.Method != method {
+		p.page(w, http.StatusBadRequest, pageData{Error: "ログインの有効期限が切れたか、別のタブで始めたログインです。ログインし直してください。"})
+		return
+	}
+	p.clearFlow(w) // single use, whatever happens next
+	id, err := p.Upstreams[method].Finish(r.Context(), r, *f.Target, p.callbackURL(method), f.Up)
+	if errors.Is(err, ErrDenied) {
+		redirectError(w, r, f, "access_denied", "")
+		return
+	}
+	if err != nil {
+		slog.Warn("upstream finish failed", "host", f.Target.Host, "method", method, "err", err)
+		p.page(w, http.StatusBadGateway, pageData{Error: userMessage(err, "サーバーでのログインを確認できませんでした。")})
+		return
+	}
+	if p.Gate != nil {
+		if err := p.Gate(r.Context(), id); err != nil {
+			slog.Info("login refused", "acct", id.Acct(), "err", err)
+			p.page(w, http.StatusForbidden, pageData{Error: userMessage(err, "このアカウントではログインできません。")})
+			return
+		}
+	}
+	sub := identity.Sub(p.SubKey, id.Host, id.ID)
+	c := code{
+		ClientID: f.ClientID, RedirectURI: f.RedirectURI, Challenge: f.Challenge, Nonce: f.Nonce,
+		Scopes: f.Scopes, Sub: sub, AuthTime: p.now().Unix(),
+		UserInfo: id.Claims(sub, p.Localpart(id), f.Scopes, p.Claims),
+	}
+	v, err := p.Code.Seal(codePurpose, c, CodeTTL)
+	if err != nil {
+		http.Error(w, "internal error", http.StatusInternalServerError)
+		return
+	}
+	slog.Info("login", "acct", id.Acct(), "client", f.ClientID)
+	q := url.Values{"code": {v}, "iss": {p.Issuer}}
+	if f.State != "" {
+		q.Set("state", f.State)
+	}
+	http.Redirect(w, r, addQuery(f.RedirectURI, q), http.StatusSeeOther)
+}
+
+func redirectError(w http.ResponseWriter, r *http.Request, f *flow, e, desc string) {
+	q := url.Values{"error": {e}}
+	if desc != "" {
+		q.Set("error_description", desc)
+	}
+	if f.State != "" {
+		q.Set("state", f.State)
+	}
+	http.Redirect(w, r, addQuery(f.RedirectURI, q), http.StatusSeeOther)
+}
+
+func addQuery(base string, q url.Values) string {
+	if strings.Contains(base, "?") {
+		return base + "&" + q.Encode()
+	}
+	return base + "?" + q.Encode()
+}
+
+func originOf(issuer string) string {
+	u, err := url.Parse(issuer)
+	if err != nil {
+		return ""
+	}
+	return u.Scheme + "://" + u.Host
+}
+
+// validChallenge: base64url of a SHA-256 digest is exactly 43 characters.
+func validChallenge(s string) bool {
+	b, err := base64.RawURLEncoding.DecodeString(s)
+	return err == nil && len(b) == 32
+}
+
+// knownScopes keeps the scopes the bridge knows, in order, once each.
+func knownScopes(s string) []string {
+	var out []string
+	for _, sc := range strings.Fields(s) {
+		if has(ScopesSupported, sc) && !has(out, sc) {
+			out = append(out, sc)
+		}
+	}
+	return out
+}
+
+func has(list []string, s string) bool {
+	for _, x := range list {
+		if x == s {
+			return true
+		}
+	}
+	return false
+}
+
+func userMessage(err error, fallback string) string {
+	var ue *UserError
+	if errors.As(err, &ue) {
+		return ue.Msg
+	}
+	return fallback
+}
+
+type pageData struct {
+	Form   bool
+	Handle string
+	Error  string
+}
+
+func (p *Provider) page(w http.ResponseWriter, status int, d pageData) {
+	w.Header().Set("Content-Type", "text/html; charset=utf-8")
+	w.WriteHeader(status)
+	_ = pageTmpl.Execute(w, d)
+}
+
+var pageTmpl = template.Must(template.New("page").Parse(`<!doctype html>
+<html lang="ja"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Fediverse アカウントでログイン</title>
+<style>
+body{font-family:system-ui,sans-serif;max-width:28rem;margin:3rem auto;padding:0 1rem;line-height:1.6}
+input{width:100%;box-sizing:border-box;padding:.6rem;font-size:1rem}
+button{margin-top:.8rem;padding:.6rem 1.2rem;font-size:1rem}
+.err{color:#b00020}
+small{color:#555}
+</style></head><body>
+<h1>Fediverse アカウントでログイン</h1>
+{{if .Error}}<p class="err">{{.Error}}</p>{{end}}
+{{if .Form}}<form method="post" action="/authorize">
+<label for="handle">アカウント(@user@example.com)かサーバー名</label>
+<input id="handle" name="handle" value="{{.Handle}}" autocomplete="username" autofocus required>
+<button type="submit">続ける</button>
+</form>
+{{else}}<p>ログインを始めたアプリに戻って、もう一度やり直してください。</p>{{end}}
+<p><small>Misskey と Mastodon に対応しています。お使いのサーバーでログインを確認したあと、このページに戻ります。</small></p>
+</body></html>`))

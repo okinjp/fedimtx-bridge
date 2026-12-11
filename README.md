@@ -21,7 +21,7 @@ fedimtx-bridge serve -config config.toml
 ## 進み具合
 
 - [x] M1 骨組み: 設定の読み込みと検証、署名鍵のローテーション(90日更新、旧鍵30日公開)、discovery・JWKS・revoke(常に {})
-- [ ] M2 OIDC 本体(stateless): /authorize・/token・/userinfo、暗号化 Cookie、自己完結の認可コードとアクセストークン、PKCE S256
+- [x] M2 OIDC 本体(stateless): /authorize・/token・/userinfo、暗号化 Cookie、自己完結の認可コードとアクセストークン、PKCE S256
 - [ ] M3 上流: MiAuth(権限ゼロ)・Misskey OAuth2・Mastodon、fediprobe による判定と SSRF 対策、上流トークンの revoke
 - [ ] M4 クレーム組み立てと濫用対策の関門
 - [ ] M5 sqlite / postgres: 束ね、上流トークンの暗号化保存、生存確認

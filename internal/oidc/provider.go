@@ -1,0 +1,130 @@
+package oidc
+
+import (
+	"context"
+	"crypto/rand"
+	"crypto/sha256"
+	"crypto/subtle"
+	"errors"
+	"net/http"
+	"time"
+
+	"gitlab.com/okin-jp-group/fedimtx-bridge/internal/identity"
+	"gitlab.com/okin-jp-group/fedimtx-bridge/internal/keys"
+	"gitlab.com/okin-jp-group/fedimtx-bridge/internal/seal"
+)
+
+// Lifetimes from spec 10.
+const (
+	FlowTTL        = 10 * time.Minute
+	CodeTTL        = 60 * time.Second
+	IDTokenTTL     = 5 * time.Minute
+	AccessTokenTTL = 5 * time.Minute
+)
+
+// Target is where one login goes upstream.
+type Target struct {
+	Method   string `json:"m"` // "miauth", "misskey-oauth2" or "mastodon"
+	Host     string `json:"h"` // canonical host
+	Username string `json:"u,omitempty"`
+}
+
+// Resolver turns what the user typed (a handle or a host) into a Target.
+type Resolver interface {
+	Resolve(ctx context.Context, input string) (Target, error)
+}
+
+// Upstream runs one login method against an upstream server.
+type Upstream interface {
+	// Start returns where to send the browser and what to keep until the
+	// callback. callback is the bridge URL the upstream must return to.
+	Start(ctx context.Context, t Target, callback string) (redirect string, state map[string]string, err error)
+	// Finish reads the callback request and returns who logged in. It also
+	// disposes of the upstream token as the mode requires.
+	Finish(ctx context.Context, r *http.Request, t Target, callback string, state map[string]string) (identity.Identity, error)
+}
+
+// ErrDenied is returned by Finish when the user refused upstream.
+var ErrDenied = errors.New("upstream: access denied")
+
+// UserError is shown to the user as is.
+type UserError struct{ Msg string }
+
+func (e *UserError) Error() string { return e.Msg }
+
+// Client is a registered relying party with its secret loaded.
+type Client struct {
+	ID           string
+	Secret       []byte
+	RedirectURIs []string
+}
+
+func (c *Client) allows(redirect string) bool {
+	for _, r := range c.RedirectURIs {
+		if r == redirect {
+			return true
+		}
+	}
+	return false
+}
+
+func (c *Client) checkSecret(s string) bool {
+	a := sha256.Sum256([]byte(s))
+	b := sha256.Sum256(c.Secret)
+	return subtle.ConstantTimeCompare(a[:], b[:]) == 1
+}
+
+// Gate decides whether a person may sign in (abuse gates, deny list).
+type Gate func(ctx context.Context, id identity.Identity) error
+
+// Provider is the OpenID Provider.
+type Provider struct {
+	Issuer    string
+	Keys      *keys.Set
+	Clients   map[string]*Client
+	Flow      *seal.Sealer // cookie key
+	Code      *seal.Sealer // code key
+	SubKey    []byte
+	Localpart func(id identity.Identity) string
+	Claims    identity.Options
+	Resolver  Resolver
+	Upstreams map[string]Upstream
+	Gate      Gate
+	Now       func() time.Time
+	// Insecure drops the Secure flag and __Host- prefix on the cookie. Tests only.
+	Insecure bool
+}
+
+func (p *Provider) now() time.Time {
+	if p.Now != nil {
+		return p.Now()
+	}
+	return time.Now()
+}
+
+// Register adds every endpoint to mux.
+func (p *Provider) Register(mux *http.ServeMux) {
+	(&Handler{Discovery: NewDiscovery(p.Issuer), Keys: p.Keys, Now: p.now}).Register(mux)
+	mux.Handle("GET /authorize", secure(http.HandlerFunc(p.authorize)))
+	mux.Handle("POST /authorize", secure(http.HandlerFunc(p.login)))
+	mux.Handle("GET /callback/{method}", secure(http.HandlerFunc(p.callback)))
+	mux.HandleFunc("POST /token", p.token)
+	mux.HandleFunc("GET /userinfo", p.userinfo)
+	mux.HandleFunc("POST /userinfo", p.userinfo)
+}
+
+// secure sets headers for pages a browser shows. No form-action: Chrome
+// applies it to the redirect after the form, which goes upstream.
+func secure(h http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		hd := w.Header()
+		hd.Set("Content-Security-Policy", "default-src 'none'; style-src 'unsafe-inline'; img-src 'self'; frame-ancestors 'none'; base-uri 'none'")
+		hd.Set("X-Frame-Options", "DENY")
+		hd.Set("X-Content-Type-Options", "nosniff")
+		hd.Set("Referrer-Policy", "no-referrer")
+		hd.Set("Cache-Control", "no-store")
+		h.ServeHTTP(w, r)
+	})
+}
+
+var randRead = rand.Read
