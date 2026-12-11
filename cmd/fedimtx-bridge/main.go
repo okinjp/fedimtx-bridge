@@ -24,8 +24,11 @@ import (
 	"gitlab.com/okin-jp-group/fedimtx-bridge/internal/config"
 	"gitlab.com/okin-jp-group/fedimtx-bridge/internal/identity"
 	"gitlab.com/okin-jp-group/fedimtx-bridge/internal/keys"
+	"gitlab.com/okin-jp-group/fedimtx-bridge/internal/netguard"
 	"gitlab.com/okin-jp-group/fedimtx-bridge/internal/oidc"
 	"gitlab.com/okin-jp-group/fedimtx-bridge/internal/seal"
+	"gitlab.com/okin-jp-group/fedimtx-bridge/internal/upstream/mastodon"
+	"gitlab.com/okin-jp-group/fedimtx-bridge/internal/upstream/misskey"
 )
 
 func main() {
@@ -163,10 +166,18 @@ func serve(args []string, checkOnly bool) error {
 		},
 		Claims:    identity.Options{Birthdate: cfg.Claims.Birthdate, Locale: cfg.Claims.Locale},
 		Resolver:  notYet{},
-		Upstreams: map[string]oidc.Upstream{},
+		Stateless: cfg.Server.Mode == config.ModeStateless,
+	}
+	hc := netguard.Client(netguard.Options{}, nil)
+	clientID := cfg.Server.Issuer + "/client"
+	p.Upstreams = map[string]oidc.Upstream{
+		"miauth":         &misskey.MiAuth{HTTP: hc, AppName: cfg.Server.Name},
+		"misskey-oauth2": &misskey.OAuth2{HTTP: hc, ClientID: clientID},
+		"mastodon":       &mastodon.Mastodon{HTTP: hc, Apps: &mastodon.MemoryAppStore{}, AppName: cfg.Server.Name, Website: cfg.Server.Issuer},
 	}
 	mux := http.NewServeMux()
 	p.Register(mux)
+	mux.Handle("GET /client", misskey.ClientPage(clientID, cfg.Server.Issuer+"/callback/misskey-oauth2", cfg.Server.Name))
 	srv := &http.Server{
 		Addr:              cfg.Server.Listen,
 		Handler:           mux,
@@ -191,9 +202,9 @@ func serve(args []string, checkOnly bool) error {
 	return nil
 }
 
-// notYet stands in until the upstream methods land (M3).
+// notYet stands in until server detection (fediprobe) is wired in.
 type notYet struct{}
 
 func (notYet) Resolve(context.Context, string) (oidc.Target, error) {
-	return oidc.Target{}, &oidc.UserError{Msg: "上流サーバーへのログインはまだ実装されていません。"}
+	return oidc.Target{}, &oidc.UserError{Msg: "サーバーの判定はまだ実装されていません。"}
 }

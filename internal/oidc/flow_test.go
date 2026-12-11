@@ -39,9 +39,16 @@ func challenge(v string) string {
 
 // fakeUpstream sends the browser straight back to the callback.
 type fakeUpstream struct {
-	id     identity.Identity
-	deny   bool
-	failed error
+	id        identity.Identity
+	deny      bool
+	failed    error
+	revoked   []string
+	revokeErr error
+}
+
+func (f *fakeUpstream) Revoke(_ context.Context, _ Target, tok string) error {
+	f.revoked = append(f.revoked, tok)
+	return f.revokeErr
 }
 
 func (f *fakeUpstream) Start(_ context.Context, t Target, cb string) (string, map[string]string, error) {
@@ -356,5 +363,25 @@ func TestUserinfoRejects(t *testing.T) {
 	e.now = e.now.Add(AccessTokenTTL + time.Minute)
 	if call(at) != 401 {
 		t.Error("expired token accepted")
+	}
+}
+
+func TestStatelessRevokes(t *testing.T) {
+	e := newEnv(t)
+	e.p.Stateless = true
+	e.up.id.Token = "upstream-token"
+	if u := e.login("@okin@mi.example"); u.Query().Get("code") == "" {
+		t.Fatalf("login: %v", u)
+	}
+	if len(e.up.revoked) != 1 || e.up.revoked[0] != "upstream-token" {
+		t.Fatalf("revoked %v", e.up.revoked)
+	}
+	// A failed revoke still logs in, through the notice page.
+	e.up.revokeErr = errors.New("boom")
+	e.c.Get(e.authorizeURL(nil))
+	resp, _ := e.c.PostForm(e.srv.URL+"/authorize", url.Values{"handle": {"@okin@mi.example"}})
+	b, _ := io.ReadAll(resp.Body)
+	if resp.StatusCode != 200 || !strings.Contains(string(b), "連携アプリ一覧") || !strings.Contains(string(b), "code=") {
+		t.Fatalf("notice: %d %s", resp.StatusCode, b)
 	}
 }

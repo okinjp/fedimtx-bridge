@@ -59,6 +59,8 @@ type Server struct {
 	// Issuer is the public base URL; it is the OIDC iss and must not change.
 	Issuer string `toml:"issuer"`
 	Mode   Mode   `toml:"mode"`
+	// Name is shown to users on upstream consent pages. Default: issuer host.
+	Name string `toml:"name"`
 }
 
 // Keys points at key files kept outside the database (spec 12).
@@ -119,6 +121,9 @@ func (c *Config) Validate() error {
 	}
 	if err := checkIssuer(c.Server.Issuer); err != nil {
 		errs = append(errs, err)
+	} else if c.Server.Name == "" {
+		u, _ := url.Parse(c.Server.Issuer)
+		c.Server.Name = u.Host
 	}
 	if len(c.Keys.Signing) == 0 {
 		errs = append(errs, errors.New("keys.signing: at least one key is required"))

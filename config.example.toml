@@ -5,6 +5,8 @@ listen = "127.0.0.1:8080"
 issuer = "https://auth.fediu.casa"
 # stateless | sqlite | postgres(現時点で動くのは stateless のみ)
 mode = "stateless"
+# 上流の認可画面に出す名前(既定は issuer のホスト名)
+name = "fediu.casa"
 
 [keys]
 # 鍵は DB と別ファイル・別バックアップ。作り方:

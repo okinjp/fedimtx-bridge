@@ -24,9 +24,20 @@ const (
 
 // Target is where one login goes upstream.
 type Target struct {
-	Method   string `json:"m"` // "miauth", "misskey-oauth2" or "mastodon"
-	Host     string `json:"h"` // canonical host
-	Username string `json:"u,omitempty"`
+	Method   string `json:"m"`            // "miauth", "misskey-oauth2" or "mastodon"
+	Host     string `json:"h"`            // canonical host (the acct domain)
+	APIHost  string `json:"a,omitempty"`  // where the API lives, when not Host
+	Username string `json:"u,omitempty"`  // what the user typed, if a handle
+	AuthURL  string `json:"au,omitempty"` // OAuth authorization endpoint (Misskey OAuth2)
+	TokenURL string `json:"tu,omitempty"` // OAuth token endpoint (Misskey OAuth2)
+}
+
+// API is the https base URL of the upstream API.
+func (t Target) API() string {
+	if t.APIHost != "" {
+		return "https://" + t.APIHost
+	}
+	return "https://" + t.Host
 }
 
 // Resolver turns what the user typed (a handle or a host) into a Target.
@@ -39,9 +50,11 @@ type Upstream interface {
 	// Start returns where to send the browser and what to keep until the
 	// callback. callback is the bridge URL the upstream must return to.
 	Start(ctx context.Context, t Target, callback string) (redirect string, state map[string]string, err error)
-	// Finish reads the callback request and returns who logged in. It also
-	// disposes of the upstream token as the mode requires.
+	// Finish reads the callback request and returns who logged in, with the
+	// upstream token in Identity.Token.
 	Finish(ctx context.Context, r *http.Request, t Target, callback string, state map[string]string) (identity.Identity, error)
+	// Revoke gives the upstream token back. Best effort (spec 3).
+	Revoke(ctx context.Context, t Target, token string) error
 }
 
 // ErrDenied is returned by Finish when the user refused upstream.
@@ -90,6 +103,9 @@ type Provider struct {
 	Resolver  Resolver
 	Upstreams map[string]Upstream
 	Gate      Gate
+	// Stateless revokes the upstream token right after login (spec 3). DB
+	// modes keep it instead (M5).
+	Stateless bool
 	Now       func() time.Time
 	// Insecure drops the Secure flag and __Host- prefix on the cookie. Tests only.
 	Insecure bool

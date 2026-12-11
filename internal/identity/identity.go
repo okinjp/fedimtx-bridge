@@ -29,6 +29,8 @@ type Identity struct {
 	Locale    string    `json:"loc,omitempty"` //
 	CreatedAt time.Time `json:"ca,omitzero"`   // upstream account creation
 	UpdatedAt time.Time `json:"ua,omitzero"`   //
+	// Token is the upstream access token. Never serialized.
+	Token string `json:"-"`
 }
 
 // Acct is user@host.

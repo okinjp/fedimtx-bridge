@@ -182,6 +182,15 @@ func (p *Provider) callback(w http.ResponseWriter, r *http.Request) {
 	}
 	p.clearFlow(w) // single use, whatever happens next
 	id, err := p.Upstreams[method].Finish(r.Context(), r, *f.Target, p.callbackURL(method), f.Up)
+	// Give the upstream token back first, whatever Finish said (spec 3).
+	revokeFailed := false
+	if p.Stateless && id.Token != "" {
+		if rerr := p.Upstreams[method].Revoke(r.Context(), *f.Target, id.Token); rerr != nil {
+			slog.Warn("upstream revoke failed", "host", f.Target.Host, "err", rerr)
+			revokeFailed = true
+		}
+		id.Token = ""
+	}
 	if errors.Is(err, ErrDenied) {
 		redirectError(w, r, f, "access_denied", "")
 		return
@@ -214,7 +223,14 @@ func (p *Provider) callback(w http.ResponseWriter, r *http.Request) {
 	if f.State != "" {
 		q.Set("state", f.State)
 	}
-	http.Redirect(w, r, addQuery(f.RedirectURI, q), http.StatusSeeOther)
+	dest := addQuery(f.RedirectURI, q)
+	if revokeFailed {
+		// The token is already discarded; tell the user where to remove the
+		// app, then continue (spec 3).
+		p.notice(w, dest, f.Target.API())
+		return
+	}
+	http.Redirect(w, r, dest, http.StatusSeeOther)
 }
 
 func redirectError(w http.ResponseWriter, r *http.Request, f *flow, e, desc string) {
@@ -276,6 +292,23 @@ func userMessage(err error, fallback string) string {
 	}
 	return fallback
 }
+
+func (p *Provider) notice(w http.ResponseWriter, dest, server string) {
+	w.Header().Set("Content-Type", "text/html; charset=utf-8")
+	_ = noticeTmpl.Execute(w, struct{ Dest, Server string }{dest, server})
+}
+
+var noticeTmpl = template.Must(template.New("notice").Parse(`<!doctype html>
+<html lang="ja"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>ログインしました</title>
+<meta http-equiv="refresh" content="10;url={{.Dest}}">
+<style>body{font-family:system-ui,sans-serif;max-width:28rem;margin:3rem auto;padding:0 1rem;line-height:1.6}</style>
+</head><body>
+<h1>ログインしました</h1>
+<p>このブリッジはサーバーから受け取った連携を保持しません。自動で取り消せなかったため、気になる場合は <a href="{{.Server}}" rel="noreferrer">{{.Server}}</a> の設定にある連携アプリ一覧から削除できます。</p>
+<p><a href="{{.Dest}}">続ける</a>(10秒後に自動で進みます)</p>
+</body></html>`))
 
 type pageData struct {
 	Form   bool
