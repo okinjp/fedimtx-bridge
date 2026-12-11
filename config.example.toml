@@ -3,7 +3,7 @@
 listen = "127.0.0.1:8080"
 # OIDC の iss。後から変えると Tuwunel 側の紐づけが切れる
 issuer = "https://auth.fediu.casa"
-# stateless | sqlite | postgres(現時点で動くのは stateless のみ)
+# stateless | sqlite | postgres
 mode = "stateless"
 # 上流の認可画面に出す名前(既定は issuer のホスト名)
 name = "fediu.casa"
@@ -51,6 +51,17 @@ deny = []
 # 私設アドレスへの接続を許すホスト(正確なホスト名の列挙、ワイルドカード不可)。
 # ラボ実証用。そのホストについては SSRF 対策が外れるので、本番では空のままにすること。
 # allow_private_hosts = ["cheripia.lab.okin-jp.net"]
+
+# DB モードの置き場所(sqlite / postgres のとき)
+[database]
+# sqlite: データベースファイル。鍵ファイルとは別にバックアップする
+# path = "/var/lib/fedimtx-bridge/bridge.db"
+# postgres: 接続文字列を書いたファイル(パスワードを設定ファイルに書かないため)
+# dsn_file = "/etc/fedimtx-bridge/postgres.dsn"
+
+# 生存確認(DB モード)。ホストに届かない状態がこの日数続くと死亡扱い
+[liveness]
+grace_days = 30
 
 # 新規作成の関門。0 か false で無効
 [gates]

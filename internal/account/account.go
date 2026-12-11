@@ -1,0 +1,286 @@
+// Package account is the DB-mode login path (M5): it finds or creates the
+// person behind an upstream login, applies the abuse gates and host holds
+// (spec 6), stores the upstream token encrypted and revokes the previous
+// one (spec 3), and keeps persons and their bundled accounts (spec 5).
+package account
+
+import (
+	"context"
+	"errors"
+	"log/slog"
+
+	"gitlab.com/okin-jp-group/fedimtx-bridge/internal/gate"
+	"gitlab.com/okin-jp-group/fedimtx-bridge/internal/identity"
+	"gitlab.com/okin-jp-group/fedimtx-bridge/internal/oidc"
+	"gitlab.com/okin-jp-group/fedimtx-bridge/internal/store"
+)
+
+// Service implements oidc.Authenticator and oidc.AccountManager.
+type Service struct {
+	Store  *store.Store
+	Gate   *gate.Gate
+	SubKey []byte
+	// Localpart makes the Matrix localpart for a new person (spec 11).
+	Localpart func(id identity.Identity) string
+	// Revoke gives an upstream token back. Best effort: failures are
+	// logged and audited, never blocking (spec 3, 15).
+	Revoke func(ctx context.Context, t oidc.Target, token string) error
+}
+
+func (s *Service) accountFrom(t oidc.Target, method string, id identity.Identity) store.Account {
+	prof := id
+	prof.Token = ""
+	return store.Account{
+		Host: id.Host, ID: id.ID, Acct: id.Acct(), Username: id.Username,
+		Software: id.Software, Method: method, APIHost: t.APIHost,
+		AuthURL: t.AuthURL, TokenURL: t.TokenURL, Profile: prof, Token: id.Token,
+	}
+}
+
+func targetOf(a store.Account) oidc.Target {
+	return oidc.Target{Method: a.Method, Host: a.Host, APIHost: a.APIHost, AuthURL: a.AuthURL, TokenURL: a.TokenURL}
+}
+
+func (s *Service) revokeOld(ctx context.Context, old store.Account, newToken string) {
+	if old.Token == "" || old.Token == newToken || s.Revoke == nil {
+		return
+	}
+	if err := s.Revoke(ctx, targetOf(old), old.Token); err != nil {
+		slog.Warn("upstream revoke of previous token failed", "acct", old.Acct, "err", err)
+		_ = s.Store.Audit(ctx, "revoke_failed", old.PersonSub, old.Acct, err.Error())
+	}
+}
+
+// acctConflict checks spec 4: a known acct with a different internal ID is
+// a different person (domain re-registration). Refuse and tell the admin
+// through the log and audit trail.
+func (s *Service) acctConflict(ctx context.Context, id identity.Identity) error {
+	known, err := s.Store.AccountByAcct(ctx, id.Acct())
+	if err != nil {
+		return err
+	}
+	if known != nil && known.ID != id.ID {
+		slog.Warn("acct known with different internal id; refusing (possible domain re-registration)",
+			"acct", id.Acct(), "known_id", known.ID, "new_id", id.ID)
+		_ = s.Store.Audit(ctx, "acct_conflict", known.PersonSub, id.Acct(), "internal id changed")
+		return &oidc.UserError{Msg: "このアカウントではログインできません。管理者にお問い合わせください。"}
+	}
+	return nil
+}
+
+// Login finds or creates the person for one upstream login.
+func (s *Service) Login(ctx context.Context, t oidc.Target, method string, id identity.Identity) (oidc.AuthResult, error) {
+	if err := s.Gate.HostAllowed(id.Host); err != nil {
+		return oidc.AuthResult{}, err
+	}
+	if err := s.acctConflict(ctx, id); err != nil {
+		return oidc.AuthResult{}, err
+	}
+	existing, err := s.Store.GetAccount(ctx, id.Host, id.ID, true)
+	if err != nil {
+		return oidc.AuthResult{}, err
+	}
+	if existing != nil {
+		return s.loginExisting(ctx, t, method, id, *existing)
+	}
+	return s.loginNew(ctx, t, method, id)
+}
+
+func (s *Service) loginExisting(ctx context.Context, t oidc.Target, method string, id identity.Identity, existing store.Account) (oidc.AuthResult, error) {
+	person, err := s.Store.GetPerson(ctx, existing.PersonSub)
+	if err != nil {
+		return oidc.AuthResult{}, err
+	}
+	if person == nil {
+		return oidc.AuthResult{}, errors.New("account: account without person")
+	}
+	if _, err := s.Store.RefreshLogin(ctx, s.accountFrom(t, method, id)); err != nil {
+		return oidc.AuthResult{}, err
+	}
+	s.revokeOld(ctx, existing, id.Token)
+	_ = s.Store.Audit(ctx, "login", person.Sub, id.Acct(), "")
+	if err := s.RecomputeState(ctx, person.Sub); err != nil {
+		return oidc.AuthResult{}, err
+	}
+	claim, err := s.primaryIdentity(ctx, *person, id)
+	if err != nil {
+		return oidc.AuthResult{}, err
+	}
+	return oidc.AuthResult{Sub: person.Sub, Identity: claim, Localpart: person.Localpart}, nil
+}
+
+func (s *Service) loginNew(ctx context.Context, t oidc.Target, method string, id identity.Identity) (oidc.AuthResult, error) {
+	held, err := s.Store.IsHeld(ctx, id.Host)
+	if err != nil {
+		return oidc.AuthResult{}, err
+	}
+	if held {
+		return oidc.AuthResult{}, &oidc.UserError{Msg: "このサーバーからの新規登録は現在保留中です。管理者の承認をお待ちください。"}
+	}
+	// The sub formula is the stateless one, so moving modes keeps the
+	// downstream link (spec 4).
+	sub := identity.Sub(s.SubKey, id.Host, id.ID)
+	if err := s.Gate.Check(ctx, id, sub, true); err != nil {
+		var rate *gate.RateError
+		if errors.As(err, &rate) && rate.PerHost {
+			// Automatic hold until an admin approves (spec 6).
+			if herr := s.Store.HoldHost(ctx, id.Host, "per-host creation rate exceeded"); herr != nil {
+				slog.Warn("hold host failed", "host", id.Host, "err", herr)
+			} else {
+				slog.Warn("host held for admin approval", "host", id.Host)
+				_ = s.Store.Audit(ctx, "host_held", "", id.Acct(), "per-host creation rate exceeded")
+			}
+			return oidc.AuthResult{}, &oidc.UserError{Msg: "このサーバーからの新規登録が混み合ったため保留しました。管理者の承認後にログインできます。"}
+		}
+		if errors.As(err, &rate) {
+			return oidc.AuthResult{}, &oidc.UserError{Msg: rate.Msg}
+		}
+		return oidc.AuthResult{}, err
+	}
+	person := store.Person{Sub: sub, Localpart: s.Localpart(id)}
+	if err := s.Store.CreatePerson(ctx, person, s.accountFrom(t, method, id)); err != nil {
+		if errors.Is(err, store.ErrAcctConflict) || errors.Is(err, store.ErrAccountTaken) {
+			return oidc.AuthResult{}, &oidc.UserError{Msg: "このアカウントではログインできません。管理者にお問い合わせください。"}
+		}
+		return oidc.AuthResult{}, err
+	}
+	_ = s.Store.Audit(ctx, "person_created", sub, id.Acct(), "")
+	_ = s.Store.Audit(ctx, "login", sub, id.Acct(), "")
+	return oidc.AuthResult{Sub: sub, Identity: id, Localpart: person.Localpart}, nil
+}
+
+// primaryIdentity is the identity claims are made from: the primary
+// account's latest profile. When the login just refreshed the primary,
+// the fresh identity is used.
+func (s *Service) primaryIdentity(ctx context.Context, person store.Person, fresh identity.Identity) (identity.Identity, error) {
+	if person.PrimaryHost == fresh.Host && person.PrimaryID == fresh.ID {
+		return fresh, nil
+	}
+	primary, err := s.Store.GetAccount(ctx, person.PrimaryHost, person.PrimaryID, false)
+	if err != nil {
+		return identity.Identity{}, err
+	}
+	if primary == nil {
+		return fresh, nil
+	}
+	return primary.Profile, nil
+}
+
+// Link adds an upstream account to a person (spec 5). The caller (the
+// provider) has already proven both the bridge session and the upstream
+// login. Creation gates do not apply to linking; the server policy does.
+func (s *Service) Link(ctx context.Context, sub string, t oidc.Target, method string, id identity.Identity) error {
+	if err := s.Gate.HostAllowed(id.Host); err != nil {
+		return err
+	}
+	if err := s.acctConflict(ctx, id); err != nil {
+		return err
+	}
+	person, err := s.Store.GetPerson(ctx, sub)
+	if err != nil {
+		return err
+	}
+	if person == nil {
+		return &oidc.UserError{Msg: "ブリッジへのログインが切れました。ログインし直してから追加してください。"}
+	}
+	existing, err := s.Store.GetAccount(ctx, id.Host, id.ID, true)
+	if err != nil {
+		return err
+	}
+	if _, err := s.Store.LinkAccount(ctx, sub, s.accountFrom(t, method, id)); err != nil {
+		switch {
+		case errors.Is(err, store.ErrAccountTaken):
+			return &oidc.UserError{Msg: "このアカウントは既に別の利用者に紐づいています。"}
+		case errors.Is(err, store.ErrAcctConflict):
+			return &oidc.UserError{Msg: "このアカウントは追加できません。管理者にお問い合わせください。"}
+		}
+		return err
+	}
+	if existing != nil {
+		s.revokeOld(ctx, *existing, id.Token)
+	}
+	_ = s.Store.Audit(ctx, "link", sub, id.Acct(), "")
+	return s.RecomputeState(ctx, sub)
+}
+
+// Accounts lists a person's linked accounts for the account page.
+func (s *Service) Accounts(ctx context.Context, sub string) ([]oidc.AccountInfo, error) {
+	person, err := s.Store.GetPerson(ctx, sub)
+	if err != nil || person == nil {
+		return nil, err
+	}
+	accts, err := s.Store.PersonAccounts(ctx, sub, false)
+	if err != nil {
+		return nil, err
+	}
+	out := make([]oidc.AccountInfo, len(accts))
+	for i, a := range accts {
+		out[i] = oidc.AccountInfo{
+			Host: a.Host, ID: a.ID, Acct: a.Acct, Software: a.Software,
+			Primary: a.Host == person.PrimaryHost && a.ID == person.PrimaryID,
+			Dead:    a.DeadReason,
+		}
+	}
+	return out, nil
+}
+
+// Unlink removes one account and revokes its token (spec 5). The last
+// account cannot be removed; withdrawal is the way out.
+func (s *Service) Unlink(ctx context.Context, sub, host, id string) error {
+	existing, err := s.Store.GetAccount(ctx, host, id, true)
+	if err != nil {
+		return err
+	}
+	if existing == nil || existing.PersonSub != sub {
+		return store.ErrNotFound
+	}
+	if err := s.Store.Unlink(ctx, sub, host, id); err != nil {
+		if errors.Is(err, store.ErrLastAccount) {
+			return &oidc.UserError{Msg: "最後のアカウントは外せません。退会する場合は下の退会を使ってください。"}
+		}
+		return err
+	}
+	s.revokeOld(ctx, *existing, "")
+	_ = s.Store.Audit(ctx, "unlink", sub, existing.Acct, "")
+	return s.RecomputeState(ctx, sub)
+}
+
+// SetPrimary changes the primary account. The localpart does not move.
+func (s *Service) SetPrimary(ctx context.Context, sub, host, id string) error {
+	if err := s.Store.SetPrimary(ctx, sub, host, id); err != nil {
+		return err
+	}
+	_ = s.Store.Audit(ctx, "primary_changed", sub, "", host)
+	return nil
+}
+
+// Withdraw deletes the person and revokes every upstream token (spec 5).
+func (s *Service) Withdraw(ctx context.Context, sub string) error {
+	accts, err := s.Store.DeletePerson(ctx, sub)
+	if err != nil {
+		return err
+	}
+	for _, a := range accts {
+		s.revokeOld(ctx, a, "")
+	}
+	_ = s.Store.Audit(ctx, "withdraw", sub, "", "")
+	return nil
+}
+
+// RecomputeState records whether the person still has a living account on
+// an allowed host (spec 5 validity). Death is recorded here; what the
+// downstream does about it is M6 (spec 9).
+func (s *Service) RecomputeState(ctx context.Context, sub string) error {
+	accts, err := s.Store.PersonAccounts(ctx, sub, false)
+	if err != nil {
+		return err
+	}
+	state := "dead"
+	for _, a := range accts {
+		if a.Alive() && s.Gate.HostAllowed(a.Host) == nil {
+			state = "active"
+			break
+		}
+	}
+	return s.Store.SetPersonState(ctx, sub, state)
+}

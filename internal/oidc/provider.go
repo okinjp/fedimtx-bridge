@@ -105,6 +105,44 @@ func (c *Client) checkSecret(s string) bool {
 // Gate decides whether a person may sign in (abuse gates, deny list).
 type Gate func(ctx context.Context, id identity.Identity, sub string) error
 
+// AuthResult is what a DB-mode login yields: the person's stored sub, the
+// identity claims are made from (the primary account), and the localpart
+// fixed when the person was created (spec 4, 5, 11).
+type AuthResult struct {
+	Sub       string
+	Identity  identity.Identity
+	Localpart string
+}
+
+// Authenticator is the DB-mode login path (M5). When set, it replaces the
+// stateless sub computation, gate call and immediate token revoke: it
+// creates or finds the person, applies the gates and holds, stores the
+// upstream token encrypted and revokes the previous one.
+type Authenticator interface {
+	Login(ctx context.Context, t Target, method string, id identity.Identity) (AuthResult, error)
+	// Link adds the just-proven upstream account to the person sub
+	// (spec 5: only while logged in to the bridge).
+	Link(ctx context.Context, sub string, t Target, method string, id identity.Identity) error
+}
+
+// AccountInfo is one linked account as the account page shows it.
+type AccountInfo struct {
+	Host     string
+	ID       string
+	Acct     string
+	Software string
+	Primary  bool
+	Dead     string // dead reason, "" when alive
+}
+
+// AccountManager backs the /account page in DB modes.
+type AccountManager interface {
+	Accounts(ctx context.Context, sub string) ([]AccountInfo, error)
+	Unlink(ctx context.Context, sub, host, id string) error
+	SetPrimary(ctx context.Context, sub, host, id string) error
+	Withdraw(ctx context.Context, sub string) error
+}
+
 // Provider is the OpenID Provider.
 type Provider struct {
 	Issuer    string
@@ -124,7 +162,13 @@ type Provider struct {
 	// Stateless revokes the upstream token right after login (spec 3). DB
 	// modes keep it instead (M5).
 	Stateless bool
-	Now       func() time.Time
+	// Auth, when set, is the DB-mode login path. Session then also keeps
+	// a bridge session cookie so accounts can be linked (spec 5) and the
+	// login page mentions the periodic liveness check (spec 8).
+	Auth     Authenticator
+	Accounts AccountManager
+	Session  bool
+	Now      func() time.Time
 	// Insecure drops the Secure flag and __Host- prefix on the cookie. Tests only.
 	Insecure bool
 }

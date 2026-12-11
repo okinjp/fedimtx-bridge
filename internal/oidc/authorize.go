@@ -9,6 +9,7 @@ import (
 	"net/http"
 	"net/url"
 	"strings"
+	"time"
 )
 
 // flow is the in-progress login, kept in an encrypted cookie for FlowTTL.
@@ -21,6 +22,9 @@ type flow struct {
 	Scopes      []string          `json:"sc"`
 	Target      *Target           `json:"t,omitempty"`
 	Up          map[string]string `json:"up,omitempty"`
+	// LinkSub, when set, makes this an account-linking flow for that
+	// person instead of a downstream login (spec 5). No code is issued.
+	LinkSub string `json:"ls,omitempty"`
 }
 
 // code is the authorization code, a sealed self-contained token (CodeTTL).
@@ -36,8 +40,12 @@ type code struct {
 }
 
 const (
-	flowPurpose = "fedimtx-bridge/flow/v1"
-	codePurpose = "fedimtx-bridge/code/v1"
+	flowPurpose    = "fedimtx-bridge/flow/v1"
+	codePurpose    = "fedimtx-bridge/code/v1"
+	sessionPurpose = "fedimtx-bridge/session/v1"
+	// SessionTTL is how long a bridge session lasts for linking and
+	// account management. Downstream logins still go upstream every time.
+	SessionTTL = 30 * 24 * time.Hour
 )
 
 func (p *Provider) cookieName() string {
@@ -175,6 +183,50 @@ func (p *Provider) login(w http.ResponseWriter, r *http.Request) {
 
 func (p *Provider) callbackURL(method string) string { return p.Issuer + "/callback/" + method }
 
+// session is the bridge login kept for account linking/management (DB
+// modes). It never substitutes for an upstream login downstream.
+type session struct {
+	Sub string `json:"sub"`
+}
+
+func (p *Provider) sessionCookieName() string {
+	if p.Insecure {
+		return "fmb-session"
+	}
+	return "__Host-fmb-session"
+}
+
+func (p *Provider) setSession(w http.ResponseWriter, sub string) {
+	v, err := p.Flow.Seal(sessionPurpose, session{Sub: sub}, SessionTTL)
+	if err != nil {
+		slog.Warn("session seal failed", "err", err)
+		return
+	}
+	http.SetCookie(w, &http.Cookie{
+		Name: p.sessionCookieName(), Value: v, Path: "/", MaxAge: int(SessionTTL.Seconds()),
+		HttpOnly: true, Secure: !p.Insecure, SameSite: http.SameSiteLaxMode,
+	})
+}
+
+func (p *Provider) clearSession(w http.ResponseWriter) {
+	http.SetCookie(w, &http.Cookie{
+		Name: p.sessionCookieName(), Value: "", Path: "/", MaxAge: -1,
+		HttpOnly: true, Secure: !p.Insecure, SameSite: http.SameSiteLaxMode,
+	})
+}
+
+func (p *Provider) getSession(r *http.Request) (string, bool) {
+	c, err := r.Cookie(p.sessionCookieName())
+	if err != nil {
+		return "", false
+	}
+	var s session
+	if p.Flow.Open(sessionPurpose, c.Value, &s) != nil || s.Sub == "" {
+		return "", false
+	}
+	return s.Sub, true
+}
+
 // callback finishes the upstream login and returns a code to the client.
 func (p *Provider) callback(w http.ResponseWriter, r *http.Request) {
 	f, ok := p.getFlow(r)
@@ -212,18 +264,52 @@ func (p *Provider) callback(w http.ResponseWriter, r *http.Request) {
 		}
 		id.Host = h
 	}
+	if f.LinkSub != "" {
+		// Account linking (spec 5): the session must still be the same
+		// person who started the flow.
+		if p.Auth == nil {
+			p.page(w, http.StatusBadRequest, pageData{Error: "このモードではアカウントの追加はできません。"})
+			return
+		}
+		if sub, ok := p.getSession(r); !ok || sub != f.LinkSub {
+			p.page(w, http.StatusForbidden, pageData{Error: "ブリッジへのログインが切れました。ログインし直してから追加してください。"})
+			return
+		}
+		if err := p.Auth.Link(r.Context(), f.LinkSub, *f.Target, method, id); err != nil {
+			slog.Info("link refused", "acct", id.Acct(), "err", err)
+			p.page(w, http.StatusForbidden, pageData{Error: userMessage(err, "このアカウントは追加できませんでした。")})
+			return
+		}
+		http.Redirect(w, r, p.Issuer+"/account?linked=1", http.StatusSeeOther)
+		return
+	}
 	sub := identity.Sub(p.SubKey, id.Host, id.ID)
-	if p.Gate != nil {
+	claimID, localpart := id, ""
+	if p.Auth != nil {
+		res, err := p.Auth.Login(r.Context(), *f.Target, method, id)
+		if err != nil {
+			slog.Info("login refused", "acct", id.Acct(), "err", err)
+			p.page(w, http.StatusForbidden, pageData{Error: userMessage(err, "このアカウントではログインできません。")})
+			return
+		}
+		sub, claimID, localpart = res.Sub, res.Identity, res.Localpart
+		if p.Session {
+			p.setSession(w, sub)
+		}
+	} else if p.Gate != nil {
 		if err := p.Gate(r.Context(), id, sub); err != nil {
 			slog.Info("login refused", "acct", id.Acct(), "err", err)
 			p.page(w, http.StatusForbidden, pageData{Error: userMessage(err, "このアカウントではログインできません。")})
 			return
 		}
 	}
+	if localpart == "" {
+		localpart = p.Localpart(claimID)
+	}
 	c := code{
 		ClientID: f.ClientID, RedirectURI: f.RedirectURI, Challenge: f.Challenge, Nonce: f.Nonce,
 		Scopes: f.Scopes, Sub: sub, AuthTime: p.now().Unix(),
-		UserInfo: id.Claims(sub, p.Localpart(id), f.Scopes, p.Claims),
+		UserInfo: claimID.Claims(sub, localpart, f.Scopes, p.Claims),
 	}
 	v, err := p.Code.Seal(codePurpose, c, CodeTTL)
 	if err != nil {
@@ -326,9 +412,11 @@ type pageData struct {
 	Form   bool
 	Handle string
 	Error  string
+	DB     bool // DB mode: mention the periodic liveness check (spec 8)
 }
 
 func (p *Provider) page(w http.ResponseWriter, status int, d pageData) {
+	d.DB = p.Session
 	w.Header().Set("Content-Type", "text/html; charset=utf-8")
 	w.WriteHeader(status)
 	_ = pageTmpl.Execute(w, d)
@@ -354,4 +442,5 @@ small{color:#555}
 </form>
 {{else}}<p>ログインを始めたアプリに戻って、もう一度やり直してください。</p>{{end}}
 <p><small>Misskey と Mastodon に対応しています。お使いのサーバーでログインを確認したあと、このページに戻ります。</small></p>
+{{if .DB}}<p><small>ログイン後、アカウントが存在し続けているか定期的に確認します。そのためにサーバーとの連携を保持します。</small></p>{{end}}
 </body></html>`))

@@ -86,6 +86,16 @@ func (g *Gate) Check(_ context.Context, id identity.Identity, sub string, newPer
 	return g.count(id.Host, sub)
 }
 
+// RateError is a creation-rate refusal. PerHost says the host's own
+// window filled, which in DB modes also holds the host for admin approval
+// (spec 6); the global window only refuses this attempt.
+type RateError struct {
+	PerHost bool
+	Msg     string
+}
+
+func (e *RateError) Error() string { return e.Msg }
+
 // count admits sub unless a window is full. The same sub is counted once
 // per window, so someone signing in again is not a second creation.
 func (g *Gate) count(host, sub string) error {
@@ -103,10 +113,10 @@ func (g *Gate) count(host, sub string) error {
 	_, seenHost := hs[sub]
 	_, seenAll := g.all[sub]
 	if !seenHost && g.cfg.PerHostPerDay > 0 && len(hs) >= g.cfg.PerHostPerDay {
-		return &oidc.UserError{Msg: "このサーバーからの新規登録が混み合っています。時間をおいてお試しください。"}
+		return &RateError{PerHost: true, Msg: "このサーバーからの新規登録が混み合っています。時間をおいてお試しください。"}
 	}
 	if !seenAll && g.cfg.GlobalPerHour > 0 && len(g.all) >= g.cfg.GlobalPerHour {
-		return &oidc.UserError{Msg: "新規登録が混み合っています。時間をおいてお試しください。"}
+		return &RateError{Msg: "新規登録が混み合っています。時間をおいてお試しください。"}
 	}
 	if !seenHost {
 		hs[sub] = now

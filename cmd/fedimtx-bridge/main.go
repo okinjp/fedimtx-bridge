@@ -21,6 +21,7 @@ import (
 	"syscall"
 	"time"
 
+	"gitlab.com/okin-jp-group/fedimtx-bridge/internal/account"
 	"gitlab.com/okin-jp-group/fedimtx-bridge/internal/config"
 	"gitlab.com/okin-jp-group/fedimtx-bridge/internal/gate"
 	"gitlab.com/okin-jp-group/fedimtx-bridge/internal/identity"
@@ -29,6 +30,7 @@ import (
 	"gitlab.com/okin-jp-group/fedimtx-bridge/internal/oidc"
 	"gitlab.com/okin-jp-group/fedimtx-bridge/internal/resolve"
 	"gitlab.com/okin-jp-group/fedimtx-bridge/internal/seal"
+	"gitlab.com/okin-jp-group/fedimtx-bridge/internal/store"
 	"gitlab.com/okin-jp-group/fedimtx-bridge/internal/upstream/mastodon"
 	"gitlab.com/okin-jp-group/fedimtx-bridge/internal/upstream/misskey"
 	"gitlab.com/okin-jp-group/fedimtx-bridge/internal/upstream/uphttp"
@@ -116,8 +118,16 @@ func serve(args []string, checkOnly bool) error {
 		}
 		sym[f] = k
 	}
+	var upstreamKey []byte
 	if cfg.Server.Mode != config.ModeStateless {
-		if _, err := config.ReadSymmetricKey(cfg.Keys.UpstreamKeyFile); err != nil {
+		k, err := config.ReadSymmetricKey(cfg.Keys.UpstreamKeyFile)
+		if err != nil {
+			return err
+		}
+		upstreamKey = k
+	}
+	if cfg.Server.Mode == config.ModePostgres {
+		if _, err := os.ReadFile(cfg.Database.DSNFile); err != nil {
 			return err
 		}
 	}
@@ -144,9 +154,6 @@ func serve(args []string, checkOnly bool) error {
 		fmt.Println("config ok")
 		return nil
 	}
-	if cfg.Server.Mode != config.ModeStateless {
-		return fmt.Errorf("mode %q is not implemented yet", cfg.Server.Mode)
-	}
 
 	flowSealer, err := seal.New(sym[cfg.Keys.CookieKeyFile])
 	if err != nil {
@@ -169,6 +176,7 @@ func serve(args []string, checkOnly bool) error {
 		},
 		Claims:    identity.Options{Birthdate: cfg.Claims.Birthdate, Locale: cfg.Claims.Locale},
 		Stateless: cfg.Server.Mode == config.ModeStateless,
+		Session:   cfg.Server.Mode != config.ModeStateless,
 	}
 	gc := gate.Config{
 		Allowlist:     cfg.Servers.Mode == "allowlist",
@@ -194,15 +202,54 @@ func serve(args []string, checkOnly bool) error {
 	p.Gate = func(ctx context.Context, id identity.Identity, sub string) error {
 		return g.Check(ctx, id, sub, true)
 	}
+	// DB modes: open the store (migrating), and let the account service
+	// run logins (gates, holds, token storage). The liveness loop starts
+	// below once the upstream clients exist.
+	var st *store.Store
+	if cfg.Server.Mode != config.ModeStateless {
+		var err error
+		switch cfg.Server.Mode {
+		case config.ModeSQLite:
+			st, err = store.OpenSQLite(context.Background(), cfg.Database.Path, upstreamKey)
+		case config.ModePostgres:
+			b, rerr := os.ReadFile(cfg.Database.DSNFile)
+			if rerr != nil {
+				return rerr
+			}
+			st, err = store.OpenPostgres(context.Background(), strings.TrimSpace(string(b)), upstreamKey)
+		}
+		if err != nil {
+			return err
+		}
+		defer st.Close()
+	}
 	if len(cfg.Servers.AllowPrivateHosts) > 0 {
 		slog.Warn("servers.allow_private_hosts is set: the SSRF guard is off for these hosts", "hosts", cfg.Servers.AllowPrivateHosts)
 	}
 	hc := netguard.Client(netguard.Options{PrivateHosts: cfg.Servers.AllowPrivateHosts}, nil)
 	clientID := cfg.Server.Issuer + "/client"
+	var appStore mastodon.AppStore = &mastodon.MemoryAppStore{}
+	if st != nil {
+		appStore = dbAppStore{st}
+	}
 	p.Upstreams = map[string]oidc.Upstream{
 		"miauth":         &misskey.MiAuth{HTTP: hc, AppName: cfg.Server.Name},
 		"misskey-oauth2": &misskey.OAuth2{HTTP: hc, ClientID: clientID},
-		"mastodon":       &mastodon.Mastodon{HTTP: hc, Apps: &mastodon.MemoryAppStore{}, AppName: cfg.Server.Name, Website: cfg.Server.Issuer},
+		"mastodon":       &mastodon.Mastodon{HTTP: hc, Apps: appStore, AppName: cfg.Server.Name, Website: cfg.Server.Issuer},
+	}
+	if st != nil {
+		svc := &account.Service{
+			Store: st, Gate: g, SubKey: sym[cfg.Keys.SubKeyFile],
+			Localpart: p.Localpart,
+			Revoke: func(ctx context.Context, t oidc.Target, token string) error {
+				up, ok := p.Upstreams[t.Method]
+				if !ok {
+					return fmt.Errorf("unknown method %q", t.Method)
+				}
+				return up.Revoke(ctx, t, token)
+			},
+		}
+		p.Auth, p.Accounts = svc, svc
 	}
 	p.Canonical = (&resolve.Canonical{HTTP: hc, Prober: rs.Prober}).Host
 	mux := http.NewServeMux()
@@ -230,4 +277,26 @@ func serve(args []string, checkOnly bool) error {
 		return err
 	}
 	return nil
+}
+
+// dbAppStore caches Mastodon app registrations in the database (spec 12),
+// so several nodes share one registration per host.
+type dbAppStore struct{ st *store.Store }
+
+func (d dbAppStore) Get(ctx context.Context, host string) (*mastodon.App, error) {
+	a, err := d.st.GetMastodonApp(ctx, host)
+	if err != nil || a == nil {
+		return nil, err
+	}
+	return &mastodon.App{ClientID: a.ClientID, ClientSecret: a.ClientSecret, Scope: a.Scope}, nil
+}
+
+func (d dbAppStore) Put(ctx context.Context, host string, a *mastodon.App) error {
+	return d.st.PutMastodonApp(ctx, store.MastodonApp{
+		Host: host, ClientID: a.ClientID, ClientSecret: a.ClientSecret, Scope: a.Scope,
+	})
+}
+
+func (d dbAppStore) Delete(ctx context.Context, host string) error {
+	return d.st.DeleteMastodonApp(ctx, host)
 }
