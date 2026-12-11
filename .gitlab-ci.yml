@@ -1,12 +1,11 @@
 # fedimtx-bridge CI (fedisum と同じ構成): checks + static builds for linux/amd64 and linux/arm64.
 # Image pinned by digest (SUPPLY_CHAIN.md). Update tag and digest together.
-default:
-  image: golang:1.27.4-bookworm@sha256:ce59b41415e2524ae99926fe1f37ce48ba8c194dcbd2a56a65436cdcefa2bd34
-
 variables:
   GOFLAGS: "-mod=readonly"
   GOPATH: "$CI_PROJECT_DIR/.go"
   GOCACHE: "$CI_PROJECT_DIR/.cache/go-build"
+  # fediprobe は非公開。ジョブトークンで取る(fediprobe 側 Job token permissions で許可済み)
+  GOPRIVATE: "gitlab.com/okin-jp-group/*"
 
 cache:
   key:
@@ -26,6 +25,12 @@ workflow:
         SAST_DISABLED: "true"
 
 stages: [check, test, build]
+
+default:
+  image: golang:1.27.4-bookworm@sha256:ce59b41415e2524ae99926fe1f37ce48ba8c194dcbd2a56a65436cdcefa2bd34
+  before_script:
+    - printf 'machine gitlab.com\nlogin gitlab-ci-token\npassword %s\n' "$CI_JOB_TOKEN" > ~/.netrc
+    - chmod 600 ~/.netrc
 
 # GitLab SAST (kept from the repository's initial commit).
 include:

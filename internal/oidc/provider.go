@@ -20,7 +20,14 @@ const (
 	CodeTTL        = 60 * time.Second
 	IDTokenTTL     = 5 * time.Minute
 	AccessTokenTTL = 5 * time.Minute
+	ProbeTimeout   = 10 * time.Second
 )
+
+// Invalidator is an optional Resolver method: a login on the detected
+// method failed in a way that suggests the detection is stale.
+type Invalidator interface {
+	Invalidate(ctx context.Context, host, reason string)
+}
 
 // Target is where one login goes upstream.
 type Target struct {
@@ -30,6 +37,14 @@ type Target struct {
 	Username string `json:"u,omitempty"`  // what the user typed, if a handle
 	AuthURL  string `json:"au,omitempty"` // OAuth authorization endpoint (Misskey OAuth2)
 	TokenURL string `json:"tu,omitempty"` // OAuth token endpoint (Misskey OAuth2)
+}
+
+// APIHostOrHost is the server's host.
+func (t Target) APIHostOrHost() string {
+	if t.APIHost != "" {
+		return t.APIHost
+	}
+	return t.Host
 }
 
 // API is the https base URL of the upstream API.
@@ -103,6 +118,9 @@ type Provider struct {
 	Resolver  Resolver
 	Upstreams map[string]Upstream
 	Gate      Gate
+	// Canonical gives the canonical host of a logged-in account (spec 4).
+	// nil keeps the host the resolver found.
+	Canonical func(ctx context.Context, t Target, id identity.Identity) (string, error)
 	// Stateless revokes the upstream token right after login (spec 3). DB
 	// modes keep it instead (M5).
 	Stateless bool

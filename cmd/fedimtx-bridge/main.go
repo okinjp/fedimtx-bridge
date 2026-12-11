@@ -27,9 +27,11 @@ import (
 	"gitlab.com/okin-jp-group/fedimtx-bridge/internal/keys"
 	"gitlab.com/okin-jp-group/fedimtx-bridge/internal/netguard"
 	"gitlab.com/okin-jp-group/fedimtx-bridge/internal/oidc"
+	"gitlab.com/okin-jp-group/fedimtx-bridge/internal/resolve"
 	"gitlab.com/okin-jp-group/fedimtx-bridge/internal/seal"
 	"gitlab.com/okin-jp-group/fedimtx-bridge/internal/upstream/mastodon"
 	"gitlab.com/okin-jp-group/fedimtx-bridge/internal/upstream/misskey"
+	"gitlab.com/okin-jp-group/fedimtx-bridge/internal/upstream/uphttp"
 )
 
 func main() {
@@ -166,10 +168,9 @@ func serve(args []string, checkOnly bool) error {
 			return identity.Localpart(lp.For(id.Host), id.Username, id.Host)
 		},
 		Claims:    identity.Options{Birthdate: cfg.Claims.Birthdate, Locale: cfg.Claims.Locale},
-		Resolver:  notYet{},
 		Stateless: cfg.Server.Mode == config.ModeStateless,
 	}
-	g := gate.New(gate.Config{
+	gc := gate.Config{
 		Allowlist:     cfg.Servers.Mode == "allowlist",
 		Allow:         cfg.Servers.Allow,
 		Deny:          cfg.Servers.Deny,
@@ -177,9 +178,19 @@ func serve(args []string, checkOnly bool) error {
 		MinAgeDays:    *cfg.Gates.MinAccountAgeDays,
 		PerHostPerDay: *cfg.Gates.PerHostPerDay,
 		GlobalPerHour: *cfg.Gates.GlobalPerHour,
-	})
-	// Stateless cannot tell a new person from a returning one, so every
-	// login passes the gates; a returning person is counted once per window.
+	}
+	if cfg.Server.Mode == config.ModeStateless {
+		if gc.PerHostPerDay > 0 || gc.GlobalPerHour > 0 {
+			slog.Info("stateless mode: creation rate limits are not applied")
+		}
+		gc.PerHostPerDay, gc.GlobalPerHour = 0, 0
+	}
+	g := gate.New(gc)
+	rs := resolve.New(uphttp.UserAgent, g.HostAllowed)
+	p.Resolver = rs
+	// Stateless cannot tell a new person from a returning one: it applies
+	// the server policy, bots and account age, not the creation rate limits
+	// or automatic holds (spec 6, 2026-12-11).
 	p.Gate = func(ctx context.Context, id identity.Identity, sub string) error {
 		return g.Check(ctx, id, sub, true)
 	}
@@ -190,6 +201,7 @@ func serve(args []string, checkOnly bool) error {
 		"misskey-oauth2": &misskey.OAuth2{HTTP: hc, ClientID: clientID},
 		"mastodon":       &mastodon.Mastodon{HTTP: hc, Apps: &mastodon.MemoryAppStore{}, AppName: cfg.Server.Name, Website: cfg.Server.Issuer},
 	}
+	p.Canonical = (&resolve.Canonical{HTTP: hc, Prober: rs.Prober}).Host
 	mux := http.NewServeMux()
 	p.Register(mux)
 	mux.Handle("GET /client", misskey.ClientPage(clientID, cfg.Server.Issuer+"/callback/misskey-oauth2", cfg.Server.Name))
@@ -215,11 +227,4 @@ func serve(args []string, checkOnly bool) error {
 		return err
 	}
 	return nil
-}
-
-// notYet stands in until server detection (fediprobe) is wired in.
-type notYet struct{}
-
-func (notYet) Resolve(context.Context, string) (oidc.Target, error) {
-	return oidc.Target{}, &oidc.UserError{Msg: "サーバーの判定はまだ実装されていません。"}
 }

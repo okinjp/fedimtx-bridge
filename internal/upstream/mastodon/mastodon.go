@@ -118,7 +118,11 @@ func (m *Mastodon) Start(ctx context.Context, t oidc.Target, callback string) (s
 		"response_type": {"code"}, "client_id": {a.ClientID}, "redirect_uri": {callback},
 		"scope": {a.Scope}, "state": {state}, "code_challenge": {ch}, "code_challenge_method": {"S256"},
 	}
-	return t.API() + "/oauth/authorize?" + q.Encode(), map[string]string{"state": state, "verifier": v, "client": a.ClientID}, nil
+	auth := t.API() + "/oauth/authorize"
+	if t.AuthURL != "" {
+		auth = t.AuthURL
+	}
+	return auth + "?" + q.Encode(), map[string]string{"state": state, "verifier": v, "client": a.ClientID}, nil
 }
 
 func (m *Mastodon) Finish(ctx context.Context, r *http.Request, t oidc.Target, callback string, st map[string]string) (identity.Identity, error) {
@@ -129,7 +133,11 @@ func (m *Mastodon) Finish(ctx context.Context, r *http.Request, t oidc.Target, c
 	if a == nil || a.ClientID != st["client"] {
 		return identity.Identity{}, &oidc.UserError{Msg: "ログインの途中でブリッジの登録が変わりました。もう一度ログインしてください。"}
 	}
-	tok, err := uphttp.OAuthCode(ctx, m.HTTP, r, t.API()+"/oauth/token", callback, st,
+	tokenURL := t.API() + "/oauth/token"
+	if t.TokenURL != "" {
+		tokenURL = t.TokenURL
+	}
+	tok, err := uphttp.OAuthCode(ctx, m.HTTP, r, tokenURL, callback, st,
 		url.Values{"client_id": {a.ClientID}, "client_secret": {a.ClientSecret}})
 	var se *uphttp.StatusError
 	if errors.As(err, &se) && se.Code == "invalid_client" {

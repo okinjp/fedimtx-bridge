@@ -159,6 +159,9 @@ func (p *Provider) login(w http.ResponseWriter, r *http.Request) {
 	dest, state, err := up.Start(r.Context(), t, p.callbackURL(t.Method))
 	if err != nil {
 		slog.Warn("upstream start failed", "host", t.Host, "method", t.Method, "err", err)
+		if inv, ok := p.Resolver.(Invalidator); ok && userMessage(err, "") == "" {
+			inv.Invalidate(r.Context(), t.Host, "start: "+err.Error())
+		}
 		p.page(w, http.StatusOK, pageData{Form: true, Handle: input, Error: userMessage(err, "サーバーに接続できませんでした。")})
 		return
 	}
@@ -199,6 +202,15 @@ func (p *Provider) callback(w http.ResponseWriter, r *http.Request) {
 		slog.Warn("upstream finish failed", "host", f.Target.Host, "method", method, "err", err)
 		p.page(w, http.StatusBadGateway, pageData{Error: userMessage(err, "サーバーでのログインを確認できませんでした。")})
 		return
+	}
+	if p.Canonical != nil {
+		h, err := p.Canonical(r.Context(), *f.Target, id)
+		if err != nil {
+			slog.Warn("canonical host", "server", f.Target.APIHostOrHost(), "err", err)
+			p.page(w, http.StatusBadGateway, pageData{Error: userMessage(err, "アカウントのドメインを確認できませんでした。")})
+			return
+		}
+		id.Host = h
 	}
 	sub := identity.Sub(p.SubKey, id.Host, id.ID)
 	if p.Gate != nil {
