@@ -189,6 +189,7 @@ func (p *Provider) Register(mux *http.ServeMux) {
 	mux.HandleFunc("POST /token", p.token)
 	mux.HandleFunc("GET /userinfo", p.userinfo)
 	mux.HandleFunc("POST /userinfo", p.userinfo)
+	p.registerAccount(mux)
 }
 
 // secure sets headers for pages a browser shows. No form-action: Chrome
