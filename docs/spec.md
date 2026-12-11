@@ -1,0 +1,213 @@
+# Fediverse OIDC ブリッジ 仕様書 v1.2
+
+2026-12-11 確定版(v1.2: Misskey・Mastodon・Tuwunel 2.1.0 のソース確認と上流トークン revoke 方針を反映)。経緯と実測の記録は fedi-oidc-bridge.md(追記ログ)にある。
+
+## 1. 目的と範囲
+- Misskey・Mastodon 系のアカウントで本人確認し、下流には普通の OpenID Connect Provider(OP)として見せる
+- 主な下流は Tuwunel(fediu.casa)。ほかの OIDC クライアントも同じ仕組みでつなげる
+- 範囲外: 上流 API 権限の受け渡し・代理(トークン委譲)、email の代用。将来の検討メモは追記ログに残す
+
+## 2. 動作モード
+| モード | 保存先 | 向き | 使えない機能 |
+|---|---|---|---|
+| stateless | なし | 単一ドメイン・小規模 | 複数アカウントの束ね、定期生存確認、失効時ログアウト |
+| sqlite | SQLite | 単一ノード | 複数ノード |
+| postgres | PostgreSQL | 冗長・分散 | なし |
+
+- アプリ本体はどのモードでもステートレス。状態は DB と設定ファイルにだけ置く
+- モードを移っても sub は変わらない(4章)
+
+## 3. 上流
+### 方式の選択
+- fediprobe でホストを判定し、次の順で選ぶ: MiAuth(権限ゼロ)> Misskey OAuth2 > Mastodon OAuth
+- Misskey OAuth2 は空スコープを受け付けないため、MiAuth が無いサーバーでだけ使い read:account を求める
+
+### 方式ごとの要点
+- **MiAuth**: permission 空で発行。本人は miauth/check の user で確定。uuid はブリッジが生成し暗号化 Cookie に束縛、10分・一回限り。アプリ名にブリッジ名を明示
+- **Misskey OAuth2**: client_id はブリッジの URL。そこにクライアント情報ページ(h-app と redirect_uri の link)を公開。PKCE 必須。本人は /api/i
+- **Mastodon**: ホストごとに /api/v1/apps で登録してキャッシュ。invalid_client なら1回だけ再登録。スコープは profile、未対応のサーバーでは read:accounts。本人は verify_credentials
+
+### 上流トークンの扱い
+- stateless: ログイン直後に上流トークンを revoke し、保持しない
+- sqlite / postgres: 1アカウントにつき1本を AES-GCM で暗号化して保持。鍵は DB と別ファイル。再ログイン時は旧トークンを revoke
+- 上流スコープは常に最小で固定し、下流のスコープでは変えない
+
+## 4. 識別子
+### 上流アカウントの識別
+- キーは (正規ホスト, 上流内部 ID)。Misskey は user.id、Mastodon は account.id
+- website クレーム: Mastodon は fields[] のうち verified_at が null でない最初のもの。value は HTML なので a 要素の href を取る(source.fields には生の値がある)。Misskey は verifiedLinks(URL 文字列の配列、詳細ユーザー情報に含まれる)の先頭
+- 正規ホストは WebFinger の subject のホスト(Mastodon の LOCAL_DOMAIN 側)。小文字化と punycode 化
+- ログイン時に acct が一致しても内部 ID が違えば別人として拒否し、管理者に通知(ドメイン再取得による乗っ取り対策)
+
+### sub
+- 人単位の不透明 ID。新しい人を作る時の sub = HMAC(sub 用の鍵, 正規ホスト | 上流内部 ID) を、その人の最初のアカウントから作る
+- DB モードでは保存し、以後アカウントの追加・解除・primary 変更があっても変えない
+- stateless では毎回同じ式で計算する。この一致によりモード移行で Tuwunel の紐づけが切れない
+- 一度使った sub は再利用しない
+- sub 用の鍵は失うと全員の紐づけが切れるため、署名鍵とは別に厳重に保管しバックアップする
+
+## 5. 複数アカウントの束ね(DB モードのみ)
+- 2つ目以降の追加はブリッジにログイン済みの時だけ。両方の制御を証明できた時に連結
+- 1つの上流アカウントは1人にだけ所属
+- primary は変更できる。ただし Matrix の localpart は変わらない
+- 最後の1つは外せない
+- 有効性: 有効なホスト上の生きている上流アカウントが1つ以上ある限り有効。死亡・凍結・拒否リストのホストのアカウントは数えない
+- 引越し(Move)やドメイン変更には追従しない。旧アカウントは死亡扱いになり、新アカウントは本人が追加して紐づける
+- 本人による退会: 上流トークンを revoke してデータを削除
+
+## 6. 対象サーバーと濫用対策
+- mode = open | allowlist(既定 open)。拒否リストは常に有効
+- 新規作成の関門(すべて設定可、0 で無制限、個別に無効化可)
+  - bot アカウントは拒否
+  - 上流アカウント作成から7日未満は拒否
+  - ホストあたり 3件/日、全体 30件/時
+  - 超えたホストは自動保留し、管理者が承認
+- レート制限カウンタは消えても困らないキャッシュ扱い(ノード内メモリ、任意で共有)
+
+## 7. SSRF 対策
+- https・443 番のみ
+- 名前解決後、プライベート・ループバック・リンクローカル・CGNAT・ULA を拒否し、その IP に固定して接続
+- リダイレクトは3回まで、毎回同じ検査
+- タイムアウト10秒、応答1MB上限
+
+## 8. 生存確認
+### stateless
+- ログイン時だけ。上流の認証が通らなければ拒否
+
+### sqlite / postgres
+- 1日1回にジッターを足して実施。ホスト単位で直列、レート制限付き
+- 複数ノードではアカウント ID のハッシュで割り当てるか SKIP LOCKED で分配
+- 判定
+  - 成功: プロフィールを更新
+  - 429・5xx・接続失敗: 保留(ホスト障害はアカウント消滅ではない)
+  - 401: 連携切れ。即停止せず、次回ログインで再取得
+  - 凍結・削除・追悼: 死亡扱い
+  - ホストの長期不通: 猶予期間の後に死亡扱い
+- Misskey(ソース確認済み、misskey-dev 2026.12.0 開発版。HTTP ステータスはフォークで違うので error.code で判定)
+  - /api/i を保持トークンで呼ぶ。凍結の検査は権限の検査より先に走る
+  - PERMISSION_DENIED(権限ゼロの MiAuth)または 200(OAuth2 の read:account)= 生存
+  - YOUR_ACCOUNT_SUSPENDED = 凍結
+  - 401 AUTHENTICATION_FAILED = トークン消滅。公開 users/show を userId で引き、見つかれば連携切れ(保留)、NO_SUCH_USER なら死亡(削除。トークン失効後に凍結された場合も同じ応答なので、理由は deleted として記録)
+  - 削除処理は非同期で、ジョブ完了までは isDeleted のままトークンが通る。次回の確認で 401 になって拾える
+  - 追悼の概念は無い
+- Mastodon(ソース確認済み、5.1.0 開発版)
+  - verify_credentials?allow_nonfunctional=true を呼ぶ(5.0.0 以降で有効、古いサーバーは無視するだけ)
+  - 200: state.functional が false なら state.error_code で判定。memorial = 死亡、login_disabled = 凍結扱い、pending_* と 2fa_required = 保留
+  - 401 = 連携切れ
+  - 403 "Your login is currently disabled" = 凍結か削除(allow_nonfunctional でも区別できない)。トークン無しの公開 accounts/lookup で判定: suspended:true = 凍結、memorial:true = 追悼、404 = 削除
+  - lookup も 401 になるサーバー(DISALLOW_UNAUTHENTICATED_API_ACCESS、制限連合モード)では理由不明の死亡として凍結扱い(解除されうる側に寄せる)
+- ブリッジへのログイン前の画面に「定期的に存在確認する」旨を表示
+
+## 9. 失効時の Matrix 側の動作
+- Tuwunel はログイン後に上流を再確認しない(ソース確認済み)。既存セッションはブリッジ側の失効だけでは止まらない
+- 既定: 再ログインと SSO 再認証を拒否するだけ。既存の Matrix セッションには触らない
+- オプション on_dead(理由別に suspended / deleted / host_gone)
+  - none: 既定(2026-12-11 ユーザー決定。lock は選べるだけ)
+  - lock: アカウントをロック(MSC3939)。全セッションが 401 になり、ログインも拒否される。解除すれば元に戻る。上流が復活したら自動で解除
+  - logout: 全デバイスをログアウト(Synapse 互換管理 API で一覧と一括削除)
+- lock・logout は Tuwunel の管理 HTTP API を管理者ユーザーのアクセストークンで呼ぶ。管理ルームのボットは不要
+- サーバー管理者のアカウントはロックできない
+- アカウント無効化(deactivate)は取り消せないので選択肢に入れない
+- stateless では使えない
+
+## 10. OIDC Provider
+### エンドポイント
+- /.well-known/openid-configuration、/jwks
+- /authorize: ハンドルかホストを入力、login_hint 可
+- /callback/{miauth|misskey-oauth2|mastodon}
+- /token: authorization_code のみ
+- /userinfo
+- /client: Misskey OAuth2 用のクライアント情報ページ
+
+### 方式
+- 署名は RS256。鍵は90日ごとに更新し、旧鍵は30日 JWKS に残す
+- PKCE は S256 必須。state・nonce を検証
+- redirect_uri は完全一致。クライアントは設定ファイルで静的に登録
+- 登録済みクライアントには同意画面を出さない(上流の認可画面と入力画面で足りる。同意の記録も不要)
+- 認可途中の情報(下流の state・nonce・PKCE、上流の PKCE 検証子、MiAuth の uuid)は暗号化 Cookie、10分
+- 認可コードは暗号化した自己完結トークン、60秒。一回限りは PKCE で実質担保し、厳密にしたい時だけ共有リプレイキャッシュを有効化
+- id_token は5分。アクセストークンはクレームを内包した短命の署名付き JWT で、UserInfo も状態を持たない
+- refresh token は出さない
+- revocation_endpoint を discovery に載せる。Tuwunel はフォームの client_id・client_secret と Bearer のアクセストークンで呼び、応答を JSON として読むので、常に {} を返す(アクセストークンは自己完結なので実際の失効は無い)
+
+### Tuwunel との互換で必須の点(ソース確認済み)
+- クレームは UserInfo から読まれる。username・name・picture は UserInfo に必ず入れる
+- トークン要求は client_secret_post。PKCE S256 は常に送られる
+- id_token の署名は検証されないが iss・aud・azp・exp・iat・nonce は検査される
+
+### スコープとクレーム
+| スコープ | クレーム |
+|---|---|
+| openid | sub(id_token は iss・aud・sub・nonce・auth_time 中心で最小) |
+| profile | name、nickname、preferred_username(user@host)、profile、picture、website、updated_at |
+| fediverse(独自) | acct、host、actor_uri、software、bot、locked |
+
+- name が空なら username で補い、カスタム絵文字(:xxx:)は除いて返す
+- website は本人確認済みリンクの先頭のみ
+- updated_at は Misskey は updatedAt、Mastodon はブリッジが変化を観測した時刻
+- 既定オフ(設定で有効化): birthdate(Misskey の誕生日。詳細ユーザー情報として誰にでも公開される値)、locale(取れる場合のみ)
+- 非対応: email・phone・address・gender・zoneinfo。要求されても返さないだけ
+- 未知のスコープは無視。fediverse:* の名前空間は将来用に予約
+- Tuwunel は表示名・アイコンを新規作成時にしか取り込まない。後追い同期は v1 では行わない(将来は管理 API で更新できる)
+- claims リクエストパラメータは無視
+- 値は直近のログインか生存確認で取ったもの
+
+## 11. Tuwunel 側の設定
+```toml
+[[global.identity_provider]]
+brand = "Fediverse"
+client_id = "fedi-bridge"            # 変更不可
+issuer_url = "https://<ブリッジ>"     # 変更不可
+scope = ["openid", "profile"]
+trusted = false                       # true は乗っ取りにつながるので禁止
+registration = true
+userid_claims = ["username"]
+unique_id_fallbacks = false
+# callback: /_tuwunel/sso/callback/fedi-bridge(2.1.0 以降、プロキシで /_tuwunel/ を通す)
+```
+
+### localpart
+- ブリッジが username クレームで Matrix 用の localpart を渡す
+- 既定テンプレートは `{user}={host}`(例 @okin_p=mi.okin-jp.net:fediu.casa)
+- ホストごとにテンプレートを変えられる。素の `{user}` は1ホストまで(起動時に検査)
+- テンプレートの変更は新規作成にだけ効く。小文字化し、Matrix で使えない文字は置き換える
+
+### 既存 Matrix アカウントとの紐づけ
+- `!admin query oauth associate fedi-bridge @user:fediu.casa --claim sub=<sub>`(承認は24時間・メモリ保持・1回の利用で消費)
+- ブリッジの管理 CLI `whois @user@host` が sub を出し、associate 文をそのまま出力する
+
+## 12. 保存データ
+### DB(sqlite / postgres)
+- persons: sub、作成日時、状態、primary
+- upstream_accounts: (正規ホスト, 内部 ID) 一意、person、acct、暗号化トークン、生存確認の列(最終成功、失敗回数、猶予開始、死亡フラグ)
+- mastodon_apps: ホスト、client_id、secret(消えても再登録できるキャッシュ)
+- 保留ホスト(濫用対策の自動保留)
+
+### 設定ファイル(全ノードに配布)
+- 署名鍵、Cookie・コード用の暗号鍵、sub 用の鍵、上流トークン用の暗号鍵
+- クライアント登録、許可・拒否リスト、関門の設定、localpart テンプレート、on_dead
+
+### 運用
+- 鍵は DB と別ファイル・別バックアップ
+- 監査ログ(ログイン・リンク・停止)は90日保持。stateless では標準出力に出す
+- 保持データの説明を公開する
+
+## 13. 信頼モデル
+- 上流サーバーの管理者は配下のユーザーになりすませる。重要な用途では allowlist モードを勧める
+- ブリッジの sub 用の鍵と署名鍵が漏れると全員のなりすましが可能になる
+
+## 14. 実装
+- Go(2026-12-11 17:45 確定。Rust・Zig・TypeScript・Elixir と比較のうえ。設計が明確なので必要なら後で移植できる)。DB は PostgreSQL と SQLite、stateless は DB なし
+- fediprobe を判定と SSRF 対策に使う
+
+## 15. 実装前の確認事項
+- 確認済み(Misskey main a999470): 凍結は YOUR_ACCOUNT_SUSPENDED で見分けられる、OAuth2 トークンも i/revoke-token(2026.9.0 以降)で失効できる、誕生日は公開、確認済みリンクは verifiedLinks、ugcVisibilityForVisitor でも users/show は閉じない
+- 確認済み(Mastodon main d87c4aa): 凍結の見分け方、確認済みリンクの形、非ログイン参照の制限
+- 確認済み(Tuwunel main 1df609f、v2.1.0 タグでも同じ): 上流の再確認なし、プロフィールは初回のみ、ロック・デバイス削除の管理 API あり
+- 上流トークンの revoke は「必ず試みる、失敗してもログインは止めない」(2026-12-11 17:24 決定)
+  - 理由: 権限ゼロの MiAuth トークンでも、requireCredential:false の API(notes/show、users/notes など)では本人として扱われ、本人に見える鍵ノート等が読める。期限も無い
+  - stateless: ログイン直後に revoke。i/revoke-token が無い(Misskey 2026.9.0 未満)・失敗した場合はトークンを捨て、完了画面に「上流の連携アプリ一覧から削除できます」と表示。古いサーバーの拒否はしない
+  - DB モード: 再ログインで新トークンを得たとき旧トークンを revoke(失敗は記録だけ)
+  - Mastodon は /oauth/revoke を使う
+- 残り
+  - なし(Cheripia での凍結応答の実測はスキップ、2026-12-11 決定。判定は error.code で行うので差は吸収できる見込み)
