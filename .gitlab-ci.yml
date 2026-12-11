@@ -1,0 +1,80 @@
+# fedimtx-bridge CI (fedisum と同じ構成): checks + static builds for linux/amd64 and linux/arm64.
+# Image pinned by digest (SUPPLY_CHAIN.md). Update tag and digest together.
+default:
+  image: golang:1.27.4-bookworm@sha256:ce59b41415e2524ae99926fe1f37ce48ba8c194dcbd2a56a65436cdcefa2bd34
+
+variables:
+  GOFLAGS: "-mod=readonly"
+  GOPATH: "$CI_PROJECT_DIR/.go"
+  GOCACHE: "$CI_PROJECT_DIR/.cache/go-build"
+
+cache:
+  key:
+    files: [go.sum]
+  paths: [.go/pkg/mod, .cache/go-build]
+
+# SAST(semgrep 等)は MR と既定ブランチ・タグだけで回す。他のブランチ push では止めて CI 時間を節約。
+# MR が開いているブランチは MR パイプラインだけにして二重実行を防ぐ。
+workflow:
+  rules:
+    - if: $CI_PIPELINE_SOURCE == "merge_request_event"
+    - if: $CI_COMMIT_BRANCH && $CI_OPEN_MERGE_REQUESTS
+      when: never
+    - if: $CI_COMMIT_BRANCH == $CI_DEFAULT_BRANCH || $CI_COMMIT_TAG
+    - when: always
+      variables:
+        SAST_DISABLED: "true"
+
+stages: [check, test, build]
+
+# GitLab SAST (kept from the repository's initial commit).
+include:
+  - template: Security/SAST.gitlab-ci.yml
+
+# SAST・secret detection のアナライザーは amd64 専用。arm の ebine に載らないよう amd タグ(anemone)に固定。
+.sast-analyzer:
+  tags: [amd]
+
+check:
+  stage: check
+  script:
+    - go mod verify
+    - test -z "$(gofmt -l $(git ls-files '*.go'))" || { gofmt -l .; exit 1; }
+    - go vet ./...
+    - go test -race ./...
+    - go run golang.org/x/vuln/cmd/govulncheck@v1.10.0 ./...
+
+# 成果物はブランチ・MR では 7 日で消す(GitLab の容量節約)。リリース用のタグだけ長めに残す。
+.build:
+  stage: build
+  needs: [check]
+  parallel:
+    matrix:
+      - GOARCH: [amd64, arm64]
+  variables:
+    CGO_ENABLED: "0"
+    GOOS: linux
+  script:
+    - mkdir -p dist
+    - go build -trimpath -ldflags="-s -w" -o dist/fedimtx-bridge-linux-$GOARCH ./cmd/fedimtx-bridge
+    - cd dist && sha256sum fedimtx-bridge-linux-$GOARCH > fedimtx-bridge-linux-$GOARCH.sha256 && cat fedimtx-bridge-linux-$GOARCH.sha256
+
+build:
+  extends: .build
+  rules:
+    - if: $CI_COMMIT_TAG
+      when: never
+    - when: on_success
+  artifacts:
+    name: fedimtx-bridge-linux-$GOARCH-$CI_COMMIT_SHORT_SHA
+    paths: [dist/]
+    expire_in: 7 days
+
+build-release:
+  extends: .build
+  rules:
+    - if: $CI_COMMIT_TAG
+  artifacts:
+    name: fedimtx-bridge-linux-$GOARCH-$CI_COMMIT_TAG
+    paths: [dist/]
+    expire_in: 1 year

@@ -1,0 +1,83 @@
+package config
+
+import (
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+)
+
+func load(t *testing.T, body string) (*Config, error) {
+	t.Helper()
+	p := filepath.Join(t.TempDir(), "c.toml")
+	os.WriteFile(p, []byte(body), 0o600)
+	return Load(p)
+}
+
+const base = `
+[server]
+issuer = "https://auth.example"
+[keys]
+cookie_key_file = "c"
+code_key_file = "d"
+sub_key_file = "s"
+[[keys.signing]]
+file = "k.pem"
+created = 2027-01-01T00:00:00Z
+[[clients]]
+id = "fedi-bridge"
+secret_file = "x"
+redirect_uris = ["https://fediu.casa/_tuwunel/sso/callback/fedi-bridge"]
+`
+
+func TestExampleLoads(t *testing.T) {
+	c, err := Load("../../config.example.toml")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if c.Server.Mode != ModeStateless || len(c.Clients) != 1 {
+		t.Fatalf("%+v", c)
+	}
+}
+
+func TestDefaults(t *testing.T) {
+	c, err := load(t, base)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if c.Server.Listen != "127.0.0.1:8080" || c.Server.Mode != ModeStateless {
+		t.Fatalf("%+v", c.Server)
+	}
+}
+
+func TestRejects(t *testing.T) {
+	cases := map[string]string{
+		"http issuer":      strings.Replace(base, "https://auth.example", "http://auth.example", 1),
+		"trailing slash":   strings.Replace(base, "https://auth.example", "https://auth.example/", 1),
+		"unknown key":      base + "\n[extra]\nfoo = 1\n",
+		"db mode no key":   strings.Replace(base, "[keys]", "[keys]\n", 1) + "", // replaced below
+		"http redirect":    strings.Replace(base, "https://fediu.casa/", "http://fediu.casa/", 1),
+		"duplicate client": base + "\n[[clients]]\nid = \"fedi-bridge\"\nsecret_file = \"y\"\nredirect_uris = [\"https://a.example/cb\"]\n",
+		"no signing key":   strings.Replace(base, "[[keys.signing]]\nfile = \"k.pem\"\ncreated = 2027-01-01T00:00:00Z\n", "", 1),
+	}
+	cases["db mode no key"] = strings.Replace(base, "issuer = ", "mode = \"sqlite\"\nissuer = ", 1)
+	for name, body := range cases {
+		if _, err := load(t, body); err == nil {
+			t.Errorf("%s: accepted", name)
+		}
+	}
+}
+
+func TestSymmetricKey(t *testing.T) {
+	dir := t.TempDir()
+	good := filepath.Join(dir, "g")
+	os.WriteFile(good, []byte("AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=\n"), 0o600)
+	if k, err := ReadSymmetricKey(good); err != nil || len(k) != 32 {
+		t.Fatalf("%v %d", err, len(k))
+	}
+	short := filepath.Join(dir, "s")
+	os.WriteFile(short, []byte("AAAA"), 0o600)
+	if _, err := ReadSymmetricKey(short); err == nil {
+		t.Error("short key accepted")
+	}
+}

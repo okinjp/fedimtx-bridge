@@ -1,0 +1,30 @@
+# fedimtx-bridge の設定例。全ノードに同じファイルを配る(仕様書 12章)。
+[server]
+listen = "127.0.0.1:8080"
+# OIDC の iss。後から変えると Tuwunel 側の紐づけが切れる
+issuer = "https://auth.fediu.casa"
+# stateless | sqlite | postgres(現時点で動くのは stateless のみ)
+mode = "stateless"
+
+[keys]
+# 鍵は DB と別ファイル・別バックアップ。作り方:
+#   fedimtx-bridge keygen -out signing-2027-01.pem
+#   fedimtx-bridge secretgen -out sub.key
+cookie_key_file = "/etc/fedimtx-bridge/cookie.key"
+code_key_file   = "/etc/fedimtx-bridge/code.key"
+# 失うと全員の紐づけが切れる。特に厳重に保管
+sub_key_file    = "/etc/fedimtx-bridge/sub.key"
+# sqlite / postgres のときだけ必要
+# upstream_key_file = "/etc/fedimtx-bridge/upstream.key"
+
+# 署名鍵。90日ごとに新しい鍵を足す。created が最も新しく、かつ現在以前の鍵で署名する。
+# 置き換えられた鍵は30日 JWKS に残るので、その後に設定から外す。
+[[keys.signing]]
+file = "/etc/fedimtx-bridge/signing-2027-01.pem"
+created = 2027-01-01T00:00:00Z
+
+# 下流クライアント(静的登録、redirect_uri は完全一致)
+[[clients]]
+id = "fedi-bridge"
+secret_file = "/etc/fedimtx-bridge/clients/fedi-bridge.secret"
+redirect_uris = ["https://fediu.casa/_tuwunel/sso/callback/fedi-bridge"]
