@@ -28,6 +28,9 @@ stages: [check, test, build]
 
 default:
   image: golang:1.27.4-bookworm@sha256:ce59b41415e2524ae99926fe1f37ce48ba8c194dcbd2a56a65436cdcefa2bd34
+
+# Go のジョブだけ fediprobe 用の資格情報を置く(SAST のイメージには入れない)
+.go-private:
   before_script:
     - printf 'machine gitlab.com\nlogin gitlab-ci-token\npassword %s\n' "$CI_JOB_TOKEN" > ~/.netrc
     - chmod 600 ~/.netrc
@@ -41,6 +44,7 @@ include:
   tags: [amd]
 
 check:
+  extends: .go-private
   stage: check
   script:
     - go mod verify
@@ -51,6 +55,7 @@ check:
 
 # 成果物はブランチ・MR では 7 日で消す(GitLab の容量節約)。リリース用のタグだけ長めに残す。
 .build:
+  extends: .go-private
   stage: build
   needs: [check]
   parallel:
