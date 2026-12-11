@@ -5,10 +5,14 @@ package resolve
 import (
 	"context"
 	"errors"
+	"fmt"
 	"log/slog"
+	"net"
+	"net/http"
 
 	"gitlab.com/okin-jp-group/fediprobe"
 
+	"gitlab.com/okin-jp-group/fedimtx-bridge/internal/netguard"
 	"gitlab.com/okin-jp-group/fedimtx-bridge/internal/oidc"
 )
 
@@ -19,9 +23,29 @@ type Resolver struct {
 	Policy func(host string) error // the server policy; nil allows all
 }
 
-// New returns a Resolver over an in-memory fediprobe store.
-func New(userAgent string, policy func(string) error) *Resolver {
+// New returns a Resolver over an in-memory fediprobe store. privateHosts
+// are the exact host names that may resolve to non-public addresses
+// (servers.allow_private_hosts, spec 7); empty refuses every non-public
+// address.
+func New(userAgent string, policy func(string) error, privateHosts []string) *Resolver {
 	p := fediprobe.New(oidc.ProbeTimeout, userAgent)
+	// fediprobe's own AllowPrivate is blanket, so it stays off. Instead the
+	// prober's dialer is replaced with the bridge's per-host guard: every
+	// connection the probe makes — the probed host, a WebFinger redirect, a
+	// metadata document on another host — is checked against the list by
+	// the host name it is for. A refusal is reported as fediprobe's
+	// ErrNonPublic so its callers keep their meaning.
+	if tr, ok := p.Client.Transport.(*http.Transport); ok {
+		dial := netguard.DialContext(netguard.Options{PrivateHosts: privateHosts})
+		tr.DialContext = func(ctx context.Context, network, address string) (net.Conn, error) {
+			conn, err := dial(ctx, network, address)
+			if errors.Is(err, netguard.ErrRefused) {
+				return nil, fmt.Errorf("%w: %w", fediprobe.ErrNonPublic, err)
+			}
+			return conn, err
+		}
+		tr.Proxy = nil
+	}
 	return &Resolver{Prober: p, Probe: fediprobe.NewResolver(p, &fediprobe.MemoryStore{}), Policy: policy}
 }
 

@@ -110,3 +110,19 @@ func TestGatesOff(t *testing.T) {
 		t.Error("empty allowlist accepted")
 	}
 }
+
+func TestAllowPrivateHosts(t *testing.T) {
+	c, err := load(t, base+"\n[servers]\nallow_private_hosts = [\"Cheripia.Lab.Example.\", \"127.0.0.1\"]\n")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(c.Servers.AllowPrivateHosts) != 2 || c.Servers.AllowPrivateHosts[0] != "cheripia.lab.example" {
+		t.Fatalf("%v", c.Servers.AllowPrivateHosts)
+	}
+	for _, bad := range []string{"*.lab.example", "https://lab.example", "lab.example:443", "lab.example/path", "", "lab_example"} {
+		body := base + "\n[servers]\nallow_private_hosts = [\"" + bad + "\"]\n"
+		if _, err := load(t, body); err == nil {
+			t.Errorf("%q accepted", bad)
+		}
+	}
+}

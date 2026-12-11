@@ -3,9 +3,17 @@
 // resolution (checked on the exact address dialed, so rebinding does not get
 // past it), at most 3 redirects each checked the same way, a 10 s timeout and
 // a 1 MB response cap.
+//
+// The one exception is Options.PrivateHosts: exact host names the operator
+// listed (servers.allow_private_hosts) may resolve to non-public addresses.
+// That is for a lab on a private network. It is per host, never blanket: a
+// redirect, a WebFinger delegation or an OAuth endpoint on any other host is
+// still refused when it resolves privately, because the check runs in the
+// dialer for every connection, with the host name that connection is for.
 package netguard
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"io"
@@ -13,6 +21,7 @@ import (
 	"net/http"
 	"net/netip"
 	"net/url"
+	"strings"
 	"syscall"
 	"time"
 )
@@ -56,13 +65,111 @@ func Public(ip netip.Addr) bool {
 	return true
 }
 
-// Options loosen the guard. Both are for tests and explicit LAN setups only.
+// Options loosen the guard.
 type Options struct {
-	AllowPrivate bool // skip the address check
-	AnyPort      bool // allow ports other than 443
+	// AllowPrivate skips the address check for every host. Tests only; the
+	// configuration file cannot set it (see PrivateHosts for the operator
+	// facing form).
+	AllowPrivate bool
+	// PrivateHosts are exact host names (lower case, no wildcards) that may
+	// resolve to non-public addresses. Empty refuses every non-public
+	// address, as before.
+	PrivateHosts []string
+	AnyPort      bool // allow ports other than 443; tests only
+
+	// lookup resolves a host name. Tests replace it; nil uses the system
+	// resolver.
+	lookup func(ctx context.Context, host string) ([]netip.Addr, error)
 }
 
-func control(o Options) func(network, address string, _ syscall.RawConn) error {
+// PrivateAllowed reports whether host is listed in PrivateHosts. The match
+// is exact after lower-casing and dropping one trailing dot: no wildcards,
+// no suffix matching, so listing a lab host never opens its neighbours.
+func (o Options) PrivateAllowed(host string) bool {
+	host = normalizeHost(host)
+	for _, h := range o.PrivateHosts {
+		if normalizeHost(h) == host {
+			return true
+		}
+	}
+	return false
+}
+
+func normalizeHost(h string) string {
+	return strings.TrimSuffix(strings.ToLower(strings.TrimSpace(h)), ".")
+}
+
+func (o Options) resolve(ctx context.Context, host string) ([]netip.Addr, error) {
+	if ip, err := netip.ParseAddr(host); err == nil {
+		return []netip.Addr{ip}, nil
+	}
+	if o.lookup != nil {
+		return o.lookup(ctx, host)
+	}
+	addrs, err := net.DefaultResolver.LookupIPAddr(ctx, host)
+	if err != nil {
+		return nil, err
+	}
+	out := make([]netip.Addr, 0, len(addrs))
+	for _, a := range addrs {
+		if ip, ok := netip.AddrFromSlice(a.IP); ok {
+			out = append(out, ip.Unmap())
+		}
+	}
+	return out, nil
+}
+
+// DialContext returns a dialer that enforces the guard for every connection:
+// port 443 unless AnyPort, and only public addresses unless the host name
+// being dialed is listed in PrivateHosts (or AllowPrivate, tests only). The
+// name is resolved here and the connection is made to the checked address,
+// so a second resolution cannot rebind it. TLS still sees the original host
+// name: http.Transport takes the server name from the URL, not from the
+// address this dialer connects to.
+//
+// Other clients that take a dialer (fediprobe's Prober) get the same guard
+// by using this instead of their own blanket private-address switch.
+func DialContext(o Options) func(ctx context.Context, network, address string) (net.Conn, error) {
+	return func(ctx context.Context, network, address string) (net.Conn, error) {
+		host, port, err := net.SplitHostPort(address)
+		if err != nil {
+			return nil, err
+		}
+		if !o.AnyPort && port != "443" {
+			return nil, fmt.Errorf("%w: port %s", ErrRefused, port)
+		}
+		allowPrivate := o.AllowPrivate || o.PrivateAllowed(host)
+		ips, err := o.resolve(ctx, host)
+		if err != nil {
+			return nil, err
+		}
+		var lastErr error
+		tried := 0
+		for _, ip := range ips {
+			if !allowPrivate && !Public(ip) {
+				continue
+			}
+			tried++
+			d := &net.Dialer{Timeout: Timeout, Control: control(o, allowPrivate)}
+			conn, err := d.DialContext(ctx, network, net.JoinHostPort(ip.String(), port))
+			if err == nil {
+				return conn, nil
+			}
+			lastErr = err
+			if ctx.Err() != nil {
+				return nil, err
+			}
+		}
+		if tried == 0 {
+			return nil, fmt.Errorf("%w: non-public address for %s", ErrRefused, host)
+		}
+		return nil, lastErr
+	}
+}
+
+// control re-checks the exact address about to be connected, in case the
+// dialer resolved again on its own.
+func control(o Options, allowPrivate bool) func(network, address string, _ syscall.RawConn) error {
 	return func(network, address string, _ syscall.RawConn) error {
 		host, port, err := net.SplitHostPort(address)
 		if err != nil {
@@ -75,7 +182,7 @@ func control(o Options) func(network, address string, _ syscall.RawConn) error {
 		if err != nil {
 			return fmt.Errorf("%w: %s", ErrRefused, address)
 		}
-		if !o.AllowPrivate && !Public(ip) {
+		if !allowPrivate && !Public(ip) {
 			return fmt.Errorf("%w: non-public address %s", ErrRefused, address)
 		}
 		return nil
@@ -130,7 +237,7 @@ func (b *capped) Close() error { return b.c.Close() }
 
 // Client returns the guarded HTTP client. No proxy: a proxy would connect
 // elsewhere, past the guard. A base transport may be given for tests (its
-// dialer is replaced unless AllowPrivate is set).
+// dialer is replaced).
 func Client(o Options, base *http.Transport) *http.Client {
 	if base == nil {
 		base = &http.Transport{
@@ -143,8 +250,9 @@ func Client(o Options, base *http.Transport) *http.Client {
 		base = base.Clone()
 	}
 	base.Proxy = nil
-	d := &net.Dialer{Timeout: Timeout, Control: control(o)}
-	base.DialContext = d.DialContext
+	base.DialContext = DialContext(o)
+	// A DialTLSContext on a test transport would bypass the dialer above.
+	base.DialTLSContext = nil
 	return &http.Client{
 		Timeout:   Timeout,
 		Transport: guardTransport{base: base, o: o},

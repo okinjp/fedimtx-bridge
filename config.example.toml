@@ -48,6 +48,9 @@ template = "{user}={host}"
 mode = "open"
 allow = []
 deny = []
+# 私設アドレスへの接続を許すホスト(正確なホスト名の列挙、ワイルドカード不可)。
+# ラボ実証用。そのホストについては SSRF 対策が外れるので、本番では空のままにすること。
+# allow_private_hosts = ["cheripia.lab.okin-jp.net"]
 
 # 新規作成の関門。0 か false で無効
 [gates]

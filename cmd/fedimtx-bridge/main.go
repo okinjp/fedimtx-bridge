@@ -186,7 +186,7 @@ func serve(args []string, checkOnly bool) error {
 		gc.PerHostPerDay, gc.GlobalPerHour = 0, 0
 	}
 	g := gate.New(gc)
-	rs := resolve.New(uphttp.UserAgent, g.HostAllowed)
+	rs := resolve.New(uphttp.UserAgent, g.HostAllowed, cfg.Servers.AllowPrivateHosts)
 	p.Resolver = rs
 	// Stateless cannot tell a new person from a returning one: it applies
 	// the server policy, bots and account age, not the creation rate limits
@@ -194,7 +194,10 @@ func serve(args []string, checkOnly bool) error {
 	p.Gate = func(ctx context.Context, id identity.Identity, sub string) error {
 		return g.Check(ctx, id, sub, true)
 	}
-	hc := netguard.Client(netguard.Options{}, nil)
+	if len(cfg.Servers.AllowPrivateHosts) > 0 {
+		slog.Warn("servers.allow_private_hosts is set: the SSRF guard is off for these hosts", "hosts", cfg.Servers.AllowPrivateHosts)
+	}
+	hc := netguard.Client(netguard.Options{PrivateHosts: cfg.Servers.AllowPrivateHosts}, nil)
 	clientID := cfg.Server.Issuer + "/client"
 	p.Upstreams = map[string]oidc.Upstream{
 		"miauth":         &misskey.MiAuth{HTTP: hc, AppName: cfg.Server.Name},

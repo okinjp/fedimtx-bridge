@@ -4,6 +4,7 @@ package config
 import (
 	"errors"
 	"fmt"
+	"net/netip"
 	"net/url"
 	"os"
 	"strings"
@@ -37,6 +38,11 @@ type Servers struct {
 	Mode  string   `toml:"mode"`  // "open" (default) or "allowlist"
 	Allow []string `toml:"allow"` // host or "*.suffix"
 	Deny  []string `toml:"deny"`  // always applied
+	// AllowPrivateHosts are exact host names that may resolve to non-public
+	// addresses (spec 7). For a lab on a private network. This turns the
+	// SSRF guard off for those hosts only; every other host is still
+	// refused when it resolves privately. Empty (the default) refuses all.
+	AllowPrivateHosts []string `toml:"allow_private_hosts"`
 }
 
 // Gates are the abuse gates for new people (spec 6). Unset keeps the
@@ -179,6 +185,13 @@ func (c *Config) Validate() error {
 	if c.Servers.Mode == "allowlist" && len(c.Servers.Allow) == 0 {
 		errs = append(errs, errors.New("servers.allow: allowlist mode needs at least one host"))
 	}
+	for i, h := range c.Servers.AllowPrivateHosts {
+		n, err := checkPrivateHost(h)
+		if err != nil {
+			errs = append(errs, err)
+		}
+		c.Servers.AllowPrivateHosts[i] = n
+	}
 	setDefault(&c.Gates.RejectBots, true)
 	setDefault(&c.Gates.MinAccountAgeDays, 7)
 	setDefault(&c.Gates.PerHostPerDay, 3)
@@ -284,4 +297,29 @@ func (l Localpart) validate() []error {
 		errs = append(errs, fmt.Errorf("localpart.hosts: only one host may use a template without {host}, got %v", bare))
 	}
 	return errs
+}
+
+// checkPrivateHost accepts one exact host name (or address literal) and
+// returns it normalized. Wildcards, schemes, ports and paths are refused:
+// the entry must name the one host whose private addresses are allowed, so
+// a typo cannot widen it into a range.
+func checkPrivateHost(h string) (string, error) {
+	n := strings.TrimSuffix(strings.ToLower(strings.TrimSpace(h)), ".")
+	if n == "" || strings.ContainsAny(n, "*:/@?#[] \t") {
+		return n, fmt.Errorf("servers.allow_private_hosts: %q is not an exact host name", h)
+	}
+	if _, err := netip.ParseAddr(n); err == nil {
+		return n, nil
+	}
+	for _, label := range strings.Split(n, ".") {
+		if label == "" || len(label) > 63 || label[0] == '-' || label[len(label)-1] == '-' {
+			return n, fmt.Errorf("servers.allow_private_hosts: %q is not an exact host name", h)
+		}
+		for _, r := range label {
+			if !(r >= 'a' && r <= 'z' || r >= '0' && r <= '9' || r == '-') {
+				return n, fmt.Errorf("servers.allow_private_hosts: %q is not an exact host name (punycode for non-ASCII)", h)
+			}
+		}
+	}
+	return n, nil
 }
