@@ -1,0 +1,315 @@
+package store
+
+import (
+	"context"
+	"errors"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+	"time"
+
+	"gitlab.com/okin-jp-group/fedimtx-bridge/internal/identity"
+)
+
+var ctx = context.Background()
+
+func testStore(t *testing.T) *Store {
+	t.Helper()
+	key := make([]byte, 32)
+	key[0] = 7
+	s, err := OpenSQLite(ctx, filepath.Join(t.TempDir(), "bridge.db"), key)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { s.Close() })
+	return s
+}
+
+func acct(host, id, user, token string) Account {
+	return Account{
+		Host: host, ID: id, Acct: user + "@" + host, Username: user,
+		Software: "misskey", Method: "miauth", Token: token,
+		Profile: identity.Identity{Software: "misskey", Host: host, ID: id, Username: user},
+	}
+}
+
+func TestCreateAndReadBack(t *testing.T) {
+	s := testStore(t)
+	p := Person{Sub: "sub1", Localpart: "okin=mi.example"}
+	if err := s.CreatePerson(ctx, p, acct("mi.example", "1", "okin", "tok-secret")); err != nil {
+		t.Fatal(err)
+	}
+	got, err := s.GetPerson(ctx, "sub1")
+	if err != nil || got == nil || got.Localpart != "okin=mi.example" || got.PrimaryID != "1" || got.State != "active" {
+		t.Fatalf("person: %+v %v", got, err)
+	}
+	a, err := s.GetAccount(ctx, "mi.example", "1", false)
+	if err != nil || a == nil || a.Token != "" {
+		t.Fatalf("account without token: %+v %v", a, err)
+	}
+	a, err = s.GetAccount(ctx, "mi.example", "1", true)
+	if err != nil || a.Token != "tok-secret" {
+		t.Fatalf("account with token: %+v %v", a, err)
+	}
+	// The token is not in the database file in the clear.
+	raw, err := os.ReadFile(filepath.Join(filepath.Dir(mustPath(t, s)), "bridge.db"))
+	if err == nil && strings.Contains(string(raw), "tok-secret") {
+		t.Error("token stored in the clear")
+	}
+}
+
+func mustPath(t *testing.T, s *Store) string {
+	t.Helper()
+	// The test database lives in a temp dir; find it through PRAGMA.
+	var seq int
+	var name, file string
+	if err := s.db.QueryRow(`PRAGMA database_list`).Scan(&seq, &name, &file); err != nil {
+		t.Fatal(err)
+	}
+	return file
+}
+
+func TestBundleRules(t *testing.T) {
+	s := testStore(t)
+	if err := s.CreatePerson(ctx, Person{Sub: "s1", Localpart: "a=h1"}, acct("h1", "1", "a", "t1")); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.CreatePerson(ctx, Person{Sub: "s2", Localpart: "b=h2"}, acct("h2", "2", "b", "t2")); err != nil {
+		t.Fatal(err)
+	}
+	// One upstream account belongs to one person.
+	if _, err := s.LinkAccount(ctx, "s2", acct("h1", "1", "a", "tx")); !errors.Is(err, ErrAccountTaken) {
+		t.Errorf("link taken account: %v", err)
+	}
+	// Same acct, different internal ID: a different person (spec 4).
+	if _, err := s.LinkAccount(ctx, "s2", acct("h1", "99", "a", "tx")); !errors.Is(err, ErrAcctConflict) {
+		t.Errorf("acct conflict: %v", err)
+	}
+	if err := s.CreatePerson(ctx, Person{Sub: "s3", Localpart: "a=h1"}, acct("h1", "99", "a", "tx")); !errors.Is(err, ErrAcctConflict) {
+		t.Errorf("create with acct conflict: %v", err)
+	}
+	// Link a second account, move primary, localpart stays.
+	if _, err := s.LinkAccount(ctx, "s1", acct("h3", "3", "a3", "t3")); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.SetPrimary(ctx, "s1", "h3", "3"); err != nil {
+		t.Fatal(err)
+	}
+	p, _ := s.GetPerson(ctx, "s1")
+	if p.PrimaryHost != "h3" || p.Localpart != "a=h1" {
+		t.Errorf("primary/localpart: %+v", p)
+	}
+	if err := s.SetPrimary(ctx, "s1", "h2", "2"); !errors.Is(err, ErrNotFound) {
+		t.Errorf("set primary to someone else's account: %v", err)
+	}
+	// Unlink primary: oldest remaining takes over.
+	if err := s.Unlink(ctx, "s1", "h3", "3"); err != nil {
+		t.Fatal(err)
+	}
+	p, _ = s.GetPerson(ctx, "s1")
+	if p.PrimaryHost != "h1" {
+		t.Errorf("primary after unlink: %+v", p)
+	}
+	// The last account cannot be unlinked.
+	if err := s.Unlink(ctx, "s1", "h1", "1"); !errors.Is(err, ErrLastAccount) {
+		t.Errorf("unlink last: %v", err)
+	}
+	if err := s.Unlink(ctx, "s1", "h2", "2"); !errors.Is(err, ErrNotFound) {
+		t.Errorf("unlink not mine: %v", err)
+	}
+}
+
+func TestRefreshLoginRotatesToken(t *testing.T) {
+	s := testStore(t)
+	if err := s.CreatePerson(ctx, Person{Sub: "s1", Localpart: "a=h"}, acct("h", "1", "a", "old")); err != nil {
+		t.Fatal(err)
+	}
+	// Mark dead, then a login clears it and hands back the old token.
+	if _, err := s.ApplyCheck(ctx, "h", "1", CheckResult{Outcome: "dead", DeadReason: "suspended"}); err != nil {
+		t.Fatal(err)
+	}
+	old, err := s.RefreshLogin(ctx, acct("h", "1", "a", "new"))
+	if err != nil || old != "old" {
+		t.Fatalf("refresh: old=%q err=%v", old, err)
+	}
+	a, _ := s.GetAccount(ctx, "h", "1", true)
+	if a.Token != "new" || a.DeadReason != "" || a.FailCount != 0 {
+		t.Errorf("after refresh: %+v", a)
+	}
+}
+
+func TestHeldHostsAndAppsAndAudit(t *testing.T) {
+	s := testStore(t)
+	if held, _ := s.IsHeld(ctx, "spam.example"); held {
+		t.Error("held before hold")
+	}
+	if err := s.HoldHost(ctx, "spam.example", "rate"); err != nil {
+		t.Fatal(err)
+	}
+	if held, _ := s.IsHeld(ctx, "spam.example"); !held {
+		t.Error("not held")
+	}
+	if err := s.ApproveHost(ctx, "spam.example"); err != nil {
+		t.Fatal(err)
+	}
+	if held, _ := s.IsHeld(ctx, "spam.example"); held {
+		t.Error("held after approval")
+	}
+	if err := s.HoldHost(ctx, "spam.example", "again"); err != nil {
+		t.Fatal(err)
+	}
+	if held, _ := s.IsHeld(ctx, "spam.example"); !held {
+		t.Error("re-hold after approval did not hold")
+	}
+	if err := s.ApproveHost(ctx, "never.example"); !errors.Is(err, ErrNotFound) {
+		t.Errorf("approve unknown: %v", err)
+	}
+
+	if err := s.PutMastodonApp(ctx, MastodonApp{Host: "https://m.example", ClientID: "id", ClientSecret: "sec", Scope: "profile"}); err != nil {
+		t.Fatal(err)
+	}
+	app, err := s.GetMastodonApp(ctx, "https://m.example")
+	if err != nil || app == nil || app.ClientID != "id" || app.Scope != "profile" {
+		t.Fatalf("app: %+v %v", app, err)
+	}
+	if err := s.DeleteMastodonApp(ctx, "https://m.example"); err != nil {
+		t.Fatal(err)
+	}
+	if app, _ := s.GetMastodonApp(ctx, "https://m.example"); app != nil {
+		t.Error("app after delete")
+	}
+
+	if err := s.Audit(ctx, "login", "s1", "a@h", ""); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.PruneAudit(ctx, time.Now().Add(time.Hour)); err != nil {
+		t.Fatal(err)
+	}
+	var n int
+	if err := s.db.QueryRow(`SELECT COUNT(*) FROM audit_log`).Scan(&n); err != nil || n != 0 {
+		t.Errorf("audit rows after prune: %d %v", n, err)
+	}
+}
+
+func TestClaimDueAndApplyCheck(t *testing.T) {
+	s := testStore(t)
+	now := time.Date(2027, 1, 10, 0, 0, 0, 0, time.UTC)
+	s.WithClock(func() time.Time { return now })
+	if err := s.CreatePerson(ctx, Person{Sub: "s1", Localpart: "a=h"}, acct("h", "1", "a", "tok")); err != nil {
+		t.Fatal(err)
+	}
+	// Fresh login: not due.
+	due, err := s.ClaimDue(ctx, now.Add(-24*time.Hour), 0, 10, time.Minute)
+	if err != nil || len(due) != 0 {
+		t.Fatalf("due too early: %v %v", due, err)
+	}
+	now = now.Add(25 * time.Hour)
+	due, err = s.ClaimDue(ctx, now.Add(-24*time.Hour), 0, 10, time.Minute)
+	if err != nil || len(due) != 1 || due[0].Token != "tok" {
+		t.Fatalf("due: %+v %v", due, err)
+	}
+	// Claimed: a second claim gets nothing.
+	due, err = s.ClaimDue(ctx, now.Add(-24*time.Hour), 0, 10, time.Minute)
+	if err != nil || len(due) != 0 {
+		t.Fatalf("double claim: %v %v", due, err)
+	}
+	// Host unreachable: held, grace starts, not dead yet.
+	a, err := s.ApplyCheck(ctx, "h", "1", CheckResult{Outcome: "held", HostGone: true, GracePeriod: 30 * 24 * time.Hour})
+	if err != nil || a.DeadReason != "" || a.GraceSince.IsZero() || a.FailCount != 1 {
+		t.Fatalf("held: %+v %v", a, err)
+	}
+	// Past grace: host_gone.
+	now = now.Add(31 * 24 * time.Hour)
+	a, err = s.ApplyCheck(ctx, "h", "1", CheckResult{Outcome: "held", HostGone: true, GracePeriod: 30 * 24 * time.Hour})
+	if err != nil || a.DeadReason != "host_gone" {
+		t.Fatalf("host_gone: %+v %v", a, err)
+	}
+	// Alive again clears everything.
+	prof := identity.Identity{Software: "misskey", Host: "h", ID: "1", Username: "a", Name: "A"}
+	a, err = s.ApplyCheck(ctx, "h", "1", CheckResult{Outcome: "alive", Profile: &prof})
+	if err != nil || a.DeadReason != "" || !a.GraceSince.IsZero() || a.Profile.Name != "A" {
+		t.Fatalf("alive: %+v %v", a, err)
+	}
+}
+
+func TestDeletePersonReturnsTokens(t *testing.T) {
+	s := testStore(t)
+	if err := s.CreatePerson(ctx, Person{Sub: "s1", Localpart: "a=h"}, acct("h", "1", "a", "t1")); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.LinkAccount(ctx, "s1", acct("h2", "2", "a", "t2")); err != nil {
+		t.Fatal(err)
+	}
+	accts, err := s.DeletePerson(ctx, "s1")
+	if err != nil || len(accts) != 2 || accts[0].Token == "" {
+		t.Fatalf("delete: %+v %v", accts, err)
+	}
+	if p, _ := s.GetPerson(ctx, "s1"); p != nil {
+		t.Error("person remains")
+	}
+	if _, err := s.DeletePerson(ctx, "s1"); !errors.Is(err, ErrNotFound) {
+		t.Errorf("delete again: %v", err)
+	}
+}
+
+// TestPostgres runs the same store against a real PostgreSQL when
+// FEDIMTX_TEST_PG_DSN is set (see the harness notes in the commit).
+func TestPostgres(t *testing.T) {
+	dsn := os.Getenv("FEDIMTX_TEST_PG_DSN")
+	if dsn == "" {
+		t.Skip("FEDIMTX_TEST_PG_DSN not set")
+	}
+	key := make([]byte, 32)
+	key[0] = 7
+	s, err := OpenPostgres(ctx, dsn, key)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.Close()
+	for _, tbl := range []string{"upstream_accounts", "persons", "mastodon_apps", "held_hosts", "audit_log"} {
+		if _, err := s.db.Exec(`DELETE FROM ` + tbl); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := s.CreatePerson(ctx, Person{Sub: "s1", Localpart: "a=h"}, acct("h", "1", "a", "tok")); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.LinkAccount(ctx, "s1", acct("h2", "2", "a", "tok2")); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.SetPrimary(ctx, "s1", "h2", "2"); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.HoldHost(ctx, "spam.example", "rate"); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.ApproveHost(ctx, "spam.example"); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.PutMastodonApp(ctx, MastodonApp{Host: "https://m.example", ClientID: "id", ClientSecret: "sec"}); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.Audit(ctx, "login", "s1", "a@h", ""); err != nil {
+		t.Fatal(err)
+	}
+	due, err := s.ClaimDue(ctx, time.Now().Add(time.Hour), 0, 10, time.Minute)
+	if err != nil || len(due) != 2 {
+		t.Fatalf("claim due: %v %v", due, err)
+	}
+	if _, err := s.ApplyCheck(ctx, "h", "1", CheckResult{Outcome: "dead", DeadReason: "deleted"}); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.Unlink(ctx, "s1", "h2", "2"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.DeletePerson(ctx, "s1"); err != nil {
+		t.Fatal(err)
+	}
+	// Reopen: migration is idempotent.
+	s2, err := OpenPostgres(ctx, dsn, key)
+	if err != nil {
+		t.Fatal(err)
+	}
+	s2.Close()
+}

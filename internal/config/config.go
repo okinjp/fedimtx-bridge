@@ -31,6 +31,25 @@ type Config struct {
 	Servers   Servers   `toml:"servers"`
 	Gates     Gates     `toml:"gates"`
 	Localpart Localpart `toml:"localpart"`
+	Database  Database  `toml:"database"`
+	Liveness  Liveness  `toml:"liveness"`
+}
+
+// Database says where DB-mode state lives (spec 2, 12).
+type Database struct {
+	// Path is the sqlite file (mode = "sqlite").
+	Path string `toml:"path"`
+	// DSNFile holds the postgres connection string (mode = "postgres").
+	// A file, not a config value, so the password is not in the config
+	// that is copied to every node.
+	DSNFile string `toml:"dsn_file"`
+}
+
+// Liveness tunes the periodic upstream check (spec 8). DB modes only.
+type Liveness struct {
+	// GraceDays is how long a host may stay unreachable before its
+	// accounts count as dead (host_gone). Default 30.
+	GraceDays *int `toml:"grace_days"`
 }
 
 // Servers is which upstream servers may be used (spec 6).
@@ -174,6 +193,20 @@ func (c *Config) Validate() error {
 	}
 	if c.Server.Mode != ModeStateless && c.Keys.UpstreamKeyFile == "" {
 		errs = append(errs, errors.New("keys.upstream_key_file is required outside stateless mode"))
+	}
+	switch c.Server.Mode {
+	case ModeSQLite:
+		if c.Database.Path == "" {
+			errs = append(errs, errors.New("database.path is required in sqlite mode"))
+		}
+	case ModePostgres:
+		if c.Database.DSNFile == "" {
+			errs = append(errs, errors.New("database.dsn_file is required in postgres mode"))
+		}
+	}
+	setDefault(&c.Liveness.GraceDays, 30)
+	if *c.Liveness.GraceDays < 0 {
+		errs = append(errs, errors.New("liveness.grace_days must not be negative"))
 	}
 	switch c.Servers.Mode {
 	case "":
