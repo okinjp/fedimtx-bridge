@@ -27,4 +27,4 @@ fedimtx-bridge held -config config.toml list         # 保留ホストの一覧�
 - [x] M3 上流: MiAuth(権限ゼロ)・Misskey OAuth2・Mastodon、fediprobe による判定と SSRF 対策、上流トークンの revoke
 - [x] M4 クレーム組み立てと濫用対策の関門(自動保留と管理者承認は DB モードとともに M5)
 - [x] M5 sqlite / postgres: 束ね(/account で追加・解除・主アカウント変更・退会)、上流トークンの暗号化保存、生存確認、関門の件数制限と自動保留(保留ホストの承認操作は M6 の管理 CLI。それまでは held_hosts の approved_at を更新する)
-- [ ] M6 失効時の on_dead(lock・logout)と管理 CLI(実装済み。ラボ第三段階の実証が済んだら完了にする)
+- [x] M6 失効時の on_dead(lock・logout、復活で自動解除)と管理 CLI(whois・保留ホスト承認・set-matrix-user・unlock)。ラボ第三段階で lock・自動解除・logout・whois を実証済み
