@@ -33,6 +33,63 @@ type Config struct {
 	Localpart Localpart `toml:"localpart"`
 	Database  Database  `toml:"database"`
 	Liveness  Liveness  `toml:"liveness"`
+	OnDead    OnDead    `toml:"on_dead"`
+	Matrix    Matrix    `toml:"matrix"`
+}
+
+// OnDead is what happens on the Matrix side when every upstream account
+// of a person is dead (spec 9), per death reason. Each value is "none"
+// (default: existing Matrix sessions are not touched), "lock" or
+// "logout". There is deliberately no deactivate: it cannot be undone.
+// DB modes only; stateless cannot tell that someone died.
+type OnDead struct {
+	Suspended string `toml:"suspended"`
+	Deleted   string `toml:"deleted"` // memorial counts here too
+	HostGone  string `toml:"host_gone"`
+}
+
+// Action returns the configured action for a death reason.
+func (o OnDead) Action(reason string) string {
+	var a string
+	switch reason {
+	case "suspended":
+		a = o.Suspended
+	case "deleted", "memorial":
+		a = o.Deleted
+	case "host_gone":
+		a = o.HostGone
+	}
+	if a == "" {
+		return "none"
+	}
+	return a
+}
+
+// Any says whether any reason does more than none.
+func (o OnDead) Any() bool {
+	return o.Action("suspended") != "none" ||
+		o.Action("deleted") != "none" ||
+		o.Action("host_gone") != "none"
+}
+
+// Matrix is the downstream homeserver the on_dead actions and the admin
+// CLI talk about (spec 9, 11). The admin token belongs to a server-admin
+// user; it is read from a file so it is not in the shared config.
+type Matrix struct {
+	// BaseURL is where the homeserver's client/admin API answers, such
+	// as "https://fediu.casa". http is accepted for a closed lab
+	// network; the admin token travels on it, so prefer https.
+	BaseURL string `toml:"base_url"`
+	// ServerName is the Matrix server name in user IDs
+	// (@localpart:server_name). It can differ from the BaseURL host.
+	ServerName string `toml:"server_name"`
+	// AdminTokenFile holds a server-admin user's access token.
+	AdminTokenFile string `toml:"admin_token_file"`
+	// AdminUserID is that admin user. It is never locked or logged out,
+	// and neither is anyone in Protect (spec 9: server admins are not
+	// locked). The homeserver also refuses, this is the first line.
+	AdminUserID string   `toml:"admin_user_id"`
+	Protect     []string `toml:"protect"`
 }
 
 // Database says where DB-mode state lives (spec 2, 12).
@@ -208,6 +265,7 @@ func (c *Config) Validate() error {
 	if *c.Liveness.GraceDays < 0 {
 		errs = append(errs, errors.New("liveness.grace_days must not be negative"))
 	}
+	errs = append(errs, c.validateOnDead()...)
 	switch c.Servers.Mode {
 	case "":
 		c.Servers.Mode = "open"
@@ -264,6 +322,80 @@ func (c *Config) Validate() error {
 		}
 	}
 	return errors.Join(errs...)
+}
+
+// validateOnDead checks the [on_dead] and [matrix] sections (spec 9).
+func (c *Config) validateOnDead() []error {
+	var errs []error
+	for name, v := range map[string]*string{
+		"suspended": &c.OnDead.Suspended,
+		"deleted":   &c.OnDead.Deleted,
+		"host_gone": &c.OnDead.HostGone,
+	} {
+		*v = strings.ToLower(strings.TrimSpace(*v))
+		switch *v {
+		case "":
+			*v = "none"
+		case "none", "lock", "logout":
+		default:
+			errs = append(errs, fmt.Errorf("on_dead.%s: %q is not none, lock or logout (deactivate is not offered: it cannot be undone)", name, *v))
+		}
+	}
+	m := &c.Matrix
+	m.BaseURL = strings.TrimSuffix(strings.TrimSpace(m.BaseURL), "/")
+	if m.BaseURL != "" {
+		u, err := url.Parse(m.BaseURL)
+		if err != nil || (u.Scheme != "https" && u.Scheme != "http") || u.Host == "" ||
+			u.User != nil || u.RawQuery != "" || u.Fragment != "" {
+			errs = append(errs, fmt.Errorf("matrix.base_url: must be an http(s) URL without user, query or fragment: %q", m.BaseURL))
+		}
+	}
+	m.ServerName = strings.ToLower(strings.TrimSpace(m.ServerName))
+	if m.ServerName != "" && strings.ContainsAny(m.ServerName, "@ \t/") {
+		errs = append(errs, fmt.Errorf("matrix.server_name: %q is not a server name", m.ServerName))
+	}
+	if m.AdminUserID != "" && !ValidMatrixUserID(m.AdminUserID) {
+		errs = append(errs, fmt.Errorf("matrix.admin_user_id: %q is not a Matrix user ID (@localpart:server)", m.AdminUserID))
+	}
+	for _, id := range m.Protect {
+		if !ValidMatrixUserID(id) {
+			errs = append(errs, fmt.Errorf("matrix.protect: %q is not a Matrix user ID (@localpart:server)", id))
+		}
+	}
+	if c.OnDead.Any() {
+		if c.Server.Mode == ModeStateless {
+			errs = append(errs, errors.New("on_dead: lock/logout need a DB mode (sqlite or postgres); stateless cannot tell that someone died"))
+		}
+		if m.BaseURL == "" {
+			errs = append(errs, errors.New("matrix.base_url is required when on_dead is lock or logout"))
+		}
+		if m.ServerName == "" {
+			errs = append(errs, errors.New("matrix.server_name is required when on_dead is lock or logout"))
+		}
+		if m.AdminTokenFile == "" {
+			errs = append(errs, errors.New("matrix.admin_token_file is required when on_dead is lock or logout"))
+		}
+	}
+	return errs
+}
+
+// ValidMatrixUserID checks the @localpart:server shape. The localpart
+// alphabet is the one identity.Localpart produces, plus what existing
+// accounts may already have.
+func ValidMatrixUserID(id string) bool {
+	local, server, ok := strings.Cut(strings.TrimPrefix(id, "@"), ":")
+	if !ok || !strings.HasPrefix(id, "@") || local == "" || server == "" {
+		return false
+	}
+	if strings.ContainsAny(id, " \t") {
+		return false
+	}
+	for _, r := range local {
+		if !(r >= 'a' && r <= 'z' || r >= 'A' && r <= 'Z' || r >= '0' && r <= '9' || strings.ContainsRune("._=-/+", r)) {
+			return false
+		}
+	}
+	return !strings.ContainsAny(server, "/@")
 }
 
 func checkIssuer(s string) error {

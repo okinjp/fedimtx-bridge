@@ -25,6 +25,15 @@ type Service struct {
 	// Revoke gives an upstream token back. Best effort: failures are
 	// logged and audited, never blocking (spec 3, 15).
 	Revoke func(ctx context.Context, t oidc.Target, token string) error
+	// OnDead and Matrix are the downstream action on death (spec 9).
+	// Matrix nil (not configured) means no action is ever taken; the
+	// default policy is none for every reason anyway.
+	OnDead           OnDeadPolicy
+	Matrix           Downstream
+	MatrixServerName string
+	// MatrixProtect lists Matrix user IDs never locked or logged out:
+	// the admin token's own user and any other server admins (spec 9).
+	MatrixProtect []string
 }
 
 func (s *Service) accountFrom(t oidc.Target, method string, id identity.Identity) store.Account {
@@ -261,7 +270,14 @@ func (s *Service) SetPrimary(ctx context.Context, sub, host, id string) error {
 }
 
 // Withdraw deletes the person and revokes every upstream token (spec 5).
+// A lock the bridge itself set comes off: the bridge no longer manages
+// the account, and leaving its own lock behind would strand it. The
+// unlock is best effort and never blocks withdrawal.
 func (s *Service) Withdraw(ctx context.Context, sub string) error {
+	person, err := s.Store.GetPerson(ctx, sub)
+	if err != nil {
+		return err
+	}
 	accts, err := s.Store.DeletePerson(ctx, sub)
 	if err != nil {
 		return err
@@ -269,13 +285,25 @@ func (s *Service) Withdraw(ctx context.Context, sub string) error {
 	for _, a := range accts {
 		s.revokeOld(ctx, a, "")
 	}
+	if person != nil && person.MatrixLocked && s.Matrix != nil {
+		if userID := s.matrixUserID(*person); userID != "" {
+			if err := s.Matrix.SetLocked(ctx, userID, false); err != nil {
+				slog.Warn("withdraw: unlocking Matrix account failed", "user", userID, "err", err)
+				_ = s.Store.Audit(ctx, "matrix_unlock_failed", sub, "", err.Error())
+			} else {
+				_ = s.Store.Audit(ctx, "matrix_unlocked", sub, "", userID+" withdraw")
+			}
+		}
+	}
 	_ = s.Store.Audit(ctx, "withdraw", sub, "", "")
 	return nil
 }
 
 // RecomputeState records whether the person still has a living account on
-// an allowed host (spec 5 validity). Death is recorded here; what the
-// downstream does about it is M6 (spec 9).
+// an allowed host (spec 5 validity), then brings the Matrix side in
+// line with that state under the on_dead policy (spec 9): lock or log
+// out on death, unlock when an upstream revives. With the default none
+// the Matrix side is not touched.
 func (s *Service) RecomputeState(ctx context.Context, sub string) error {
 	accts, err := s.Store.PersonAccounts(ctx, sub, false)
 	if err != nil {
@@ -288,5 +316,12 @@ func (s *Service) RecomputeState(ctx context.Context, sub string) error {
 			break
 		}
 	}
-	return s.Store.SetPersonState(ctx, sub, state)
+	if err := s.Store.SetPersonState(ctx, sub, state); err != nil {
+		return err
+	}
+	person, err := s.Store.GetPerson(ctx, sub)
+	if err != nil || person == nil {
+		return err
+	}
+	return s.reconcileDownstream(ctx, *person, accts, state)
 }

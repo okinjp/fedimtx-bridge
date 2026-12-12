@@ -14,6 +14,8 @@ fedimtx-bridge keygen -out signing-2027-01.pem
 fedimtx-bridge secretgen -out sub.key      # cookie.key・code.key も同様
 fedimtx-bridge check -config config.toml
 fedimtx-bridge serve -config config.toml   # DB モードでは起動時にマイグレーションと生存確認が始まる
+fedimtx-bridge whois -config config.toml @user@host   # sub と associate 文(DB モード)
+fedimtx-bridge held -config config.toml list         # 保留ホストの一覧と承認(held approve <host>)
 ```
 
 設定は [config.example.toml](config.example.toml) を参照。
@@ -25,4 +27,4 @@ fedimtx-bridge serve -config config.toml   # DB モードでは起動時にマ�
 - [x] M3 上流: MiAuth(権限ゼロ)・Misskey OAuth2・Mastodon、fediprobe による判定と SSRF 対策、上流トークンの revoke
 - [x] M4 クレーム組み立てと濫用対策の関門(自動保留と管理者承認は DB モードとともに M5)
 - [x] M5 sqlite / postgres: 束ね(/account で追加・解除・主アカウント変更・退会)、上流トークンの暗号化保存、生存確認、関門の件数制限と自動保留(保留ホストの承認操作は M6 の管理 CLI。それまでは held_hosts の approved_at を更新する)
-- [ ] M6 失効時の on_dead(lock・logout)と管理 CLI
+- [ ] M6 失効時の on_dead(lock・logout)と管理 CLI(実装済み。ラボ第三段階の実証が済んだら完了にする)

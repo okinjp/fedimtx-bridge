@@ -4,6 +4,10 @@
 //	fedimtx-bridge keygen -out signing-2027-01.pem     # RS256 signing key
 //	fedimtx-bridge secretgen -out sub.key              # 32-byte symmetric key
 //	fedimtx-bridge check -config config.toml           # load and validate only
+//	fedimtx-bridge whois @user@host                    # sub + associate line
+//	fedimtx-bridge held list | held approve <host>     # held hosts (spec 6)
+//	fedimtx-bridge set-matrix-user @user@host @mxid:server
+//	fedimtx-bridge unlock @user@host                   # undo a bridge lock
 package main
 
 import (
@@ -27,6 +31,7 @@ import (
 	"gitlab.com/okin-jp-group/fedimtx-bridge/internal/identity"
 	"gitlab.com/okin-jp-group/fedimtx-bridge/internal/keys"
 	"gitlab.com/okin-jp-group/fedimtx-bridge/internal/liveness"
+	"gitlab.com/okin-jp-group/fedimtx-bridge/internal/matrixadmin"
 	"gitlab.com/okin-jp-group/fedimtx-bridge/internal/netguard"
 	"gitlab.com/okin-jp-group/fedimtx-bridge/internal/oidc"
 	"gitlab.com/okin-jp-group/fedimtx-bridge/internal/resolve"
@@ -47,6 +52,8 @@ func main() {
 		err = serve(os.Args[2:], false)
 	case "check":
 		err = serve(os.Args[2:], true)
+	case "whois", "held", "set-matrix-user", "unlock":
+		err = admin(os.Args[1], os.Args[2:])
 	case "keygen":
 		err = writeNew(os.Args[2:], "keygen", keys.Generate)
 	case "secretgen":
@@ -67,8 +74,41 @@ func main() {
 }
 
 func usage() {
-	fmt.Fprintln(os.Stderr, "usage: fedimtx-bridge serve|check|keygen|secretgen [flags]")
+	fmt.Fprintln(os.Stderr, "usage: fedimtx-bridge serve|check|keygen|secretgen|whois|held|set-matrix-user|unlock [flags]")
 	os.Exit(2)
+}
+
+// buildMatrix makes the downstream admin client when configured. The
+// token is read from its file and never logged.
+func buildMatrix(cfg *config.Config) (*matrixadmin.Client, error) {
+	if cfg.Matrix.BaseURL == "" && cfg.Matrix.AdminTokenFile == "" {
+		return nil, nil
+	}
+	if cfg.Matrix.BaseURL == "" || cfg.Matrix.AdminTokenFile == "" {
+		return nil, errors.New("matrix.base_url and matrix.admin_token_file must be set together")
+	}
+	b, err := os.ReadFile(cfg.Matrix.AdminTokenFile)
+	if err != nil {
+		return nil, err
+	}
+	token := strings.TrimSpace(string(b))
+	if token == "" {
+		return nil, errors.New("matrix admin token file is empty")
+	}
+	if strings.HasPrefix(cfg.Matrix.BaseURL, "http://") {
+		slog.Warn("matrix.base_url is http: the admin token travels unencrypted; only for a closed network")
+	}
+	return &matrixadmin.Client{BaseURL: cfg.Matrix.BaseURL, Token: token}, nil
+}
+
+// protectList is who on_dead never touches: the admin token's own user
+// plus the configured list (spec 9).
+func protectList(cfg *config.Config) []string {
+	out := append([]string{}, cfg.Matrix.Protect...)
+	if cfg.Matrix.AdminUserID != "" {
+		out = append(out, cfg.Matrix.AdminUserID)
+	}
+	return out
 }
 
 // writeNew writes a fresh secret to -out, refusing to overwrite.
@@ -131,6 +171,16 @@ func serve(args []string, checkOnly bool) error {
 		if _, err := os.ReadFile(cfg.Database.DSNFile); err != nil {
 			return err
 		}
+	}
+	// Built even when on_dead is all none, so a lock the bridge set
+	// under an earlier setting can still be taken off (spec 9).
+	matrixClient, err := buildMatrix(cfg)
+	if err != nil {
+		return err
+	}
+	if cfg.OnDead.Any() {
+		slog.Info("on_dead enabled", "suspended", cfg.OnDead.Suspended,
+			"deleted", cfg.OnDead.Deleted, "host_gone", cfg.OnDead.HostGone)
 	}
 	clients := map[string]*oidc.Client{}
 	for _, cl := range cfg.Clients {
@@ -250,6 +300,16 @@ func serve(args []string, checkOnly bool) error {
 				}
 				return up.Revoke(ctx, t, token)
 			},
+			OnDead: account.OnDeadPolicy{
+				Suspended: cfg.OnDead.Suspended,
+				Deleted:   cfg.OnDead.Deleted,
+				HostGone:  cfg.OnDead.HostGone,
+			},
+			MatrixServerName: cfg.Matrix.ServerName,
+			MatrixProtect:    protectList(cfg),
+		}
+		if matrixClient != nil {
+			svc.Matrix = matrixClient
 		}
 		p.Auth, p.Accounts = svc, svc
 	}
@@ -274,6 +334,7 @@ func serve(args []string, checkOnly bool) error {
 			GracePeriod: time.Duration(*cfg.Liveness.GraceDays) * 24 * time.Hour,
 			HostDelay:   time.Second,
 			Recompute:   svc.RecomputeState,
+			Reconcile:   svc.ReconcileAll,
 		}
 		go checker.Run(ctx)
 	}

@@ -107,7 +107,7 @@ func open(ctx context.Context, db *sql.DB, d Dialect, key []byte) (*Store, error
 }
 
 // schemaVersion is bumped when a migration is added below.
-const schemaVersion = 1
+const schemaVersion = 2
 
 var migrations = []string{`
 CREATE TABLE IF NOT EXISTS persons (
@@ -166,6 +166,11 @@ CREATE TABLE IF NOT EXISTS audit_log (
 	detail TEXT NOT NULL DEFAULT ''
 );
 CREATE INDEX IF NOT EXISTS audit_log_at ON audit_log(at);
+`, `
+ALTER TABLE persons ADD COLUMN matrix_user_id TEXT NOT NULL DEFAULT '';
+ALTER TABLE persons ADD COLUMN matrix_locked INTEGER NOT NULL DEFAULT 0;
+ALTER TABLE persons ADD COLUMN matrix_locked_at INTEGER NOT NULL DEFAULT 0;
+ALTER TABLE persons ADD COLUMN matrix_logout_at INTEGER NOT NULL DEFAULT 0;
 `}
 
 // migrate applies any missing migrations. It is deliberately simple: a
@@ -295,6 +300,20 @@ type Person struct {
 	Localpart   string // fixed at creation; primary changes never move it
 	PrimaryHost string
 	PrimaryID   string
+	// MatrixUserID is the downstream account on_dead acts on when it is
+	// not @Localpart:server_name, e.g. an existing account linked with
+	// the associate command (spec 11). Empty means the localpart form.
+	// Set by the admin CLI; the bridge cannot learn it from OIDC.
+	MatrixUserID string
+	// MatrixLocked says the bridge locked the Matrix account (spec 9)
+	// and has not unlocked it since. Only the bridge's own lock is
+	// recorded, so revival never undoes a lock an admin set by hand.
+	MatrixLocked   bool
+	MatrixLockedAt time.Time
+	// MatrixLogoutAt is when the bridge last logged out every device
+	// for the current death. Cleared when the person is alive again, so
+	// a later death logs out again but one death does not repeat.
+	MatrixLogoutAt time.Time
 }
 
 // Account is one linked upstream account. Token is decrypted only when the
@@ -388,20 +407,100 @@ func (s *Store) AccountByAcct(ctx context.Context, acct string) (*Account, error
 	return a, err
 }
 
-// GetPerson returns the person, or nil when unknown.
-func (s *Store) GetPerson(ctx context.Context, sub string) (*Person, error) {
+const personCols = `sub, created_at, state, localpart, primary_host, primary_id,
+	matrix_user_id, matrix_locked, matrix_locked_at, matrix_logout_at`
+
+func scanPerson(sc interface{ Scan(...any) error }) (*Person, error) {
 	var p Person
-	var created int64
-	err := s.db.QueryRowContext(ctx, s.q(`SELECT sub, created_at, state, localpart, primary_host, primary_id
-		FROM persons WHERE sub = ?`), sub).Scan(&p.Sub, &created, &p.State, &p.Localpart, &p.PrimaryHost, &p.PrimaryID)
-	if err == sql.ErrNoRows {
-		return nil, nil
-	}
+	var created, lockedAt, logoutAt int64
+	var locked int
+	err := sc.Scan(&p.Sub, &created, &p.State, &p.Localpart, &p.PrimaryHost, &p.PrimaryID,
+		&p.MatrixUserID, &locked, &lockedAt, &logoutAt)
 	if err != nil {
 		return nil, err
 	}
 	p.CreatedAt = fromUnix(created)
+	p.MatrixLocked = locked != 0
+	p.MatrixLockedAt, p.MatrixLogoutAt = fromUnix(lockedAt), fromUnix(logoutAt)
 	return &p, nil
+}
+
+// AccountByAcctFold is AccountByAcct ignoring letter case, for the admin
+// CLI where a human types the acct. Login paths keep the exact form.
+func (s *Store) AccountByAcctFold(ctx context.Context, acct string) (*Account, error) {
+	row := s.db.QueryRowContext(ctx, s.q(`SELECT `+accountCols+`
+		FROM upstream_accounts WHERE lower(acct) = lower(?)`), acct)
+	a, err := s.scanAccount(row, false)
+	if err == sql.ErrNoRows {
+		return nil, nil
+	}
+	return a, err
+}
+
+// GetPerson returns the person, or nil when unknown.
+func (s *Store) GetPerson(ctx context.Context, sub string) (*Person, error) {
+	p, err := scanPerson(s.db.QueryRowContext(ctx,
+		s.q(`SELECT `+personCols+` FROM persons WHERE sub = ?`), sub))
+	if err == sql.ErrNoRows {
+		return nil, nil
+	}
+	return p, err
+}
+
+// ListPersons returns everyone, oldest first. The on_dead sweep and the
+// admin CLI use it; the bridge is small enough not to page.
+func (s *Store) ListPersons(ctx context.Context) ([]Person, error) {
+	rows, err := s.db.QueryContext(ctx,
+		`SELECT `+personCols+` FROM persons ORDER BY created_at, sub`)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out []Person
+	for rows.Next() {
+		p, err := scanPerson(rows)
+		if err != nil {
+			return nil, err
+		}
+		out = append(out, *p)
+	}
+	return out, rows.Err()
+}
+
+// SetMatrixUserID records which Matrix account on_dead acts on (spec 9,
+// 11); empty restores the @localpart:server_name form. Changing the
+// target clears the locked/logged-out record: that record was about the
+// old account, and the new one must be judged afresh.
+func (s *Store) SetMatrixUserID(ctx context.Context, sub, userID string) error {
+	res, err := s.db.ExecContext(ctx, s.q(`UPDATE persons SET matrix_user_id = ?,
+		matrix_locked = 0, matrix_locked_at = 0, matrix_logout_at = 0 WHERE sub = ?`),
+		userID, sub)
+	if err != nil {
+		return err
+	}
+	if n, _ := res.RowsAffected(); n == 0 {
+		return ErrNotFound
+	}
+	return nil
+}
+
+// SetMatrixLocked records the bridge's own lock or unlock (spec 9).
+func (s *Store) SetMatrixLocked(ctx context.Context, sub string, locked bool) error {
+	v, at := 0, int64(0)
+	if locked {
+		v, at = 1, unix(s.now())
+	}
+	_, err := s.db.ExecContext(ctx, s.q(`UPDATE persons SET matrix_locked = ?,
+		matrix_locked_at = ? WHERE sub = ?`), v, at, sub)
+	return err
+}
+
+// SetMatrixLogout records (or with the zero time clears) the logout done
+// for the current death (spec 9).
+func (s *Store) SetMatrixLogout(ctx context.Context, sub string, at time.Time) error {
+	_, err := s.db.ExecContext(ctx, s.q(`UPDATE persons SET matrix_logout_at = ?
+		WHERE sub = ?`), unix(at), sub)
+	return err
 }
 
 // PersonAccounts lists a person's accounts, oldest link first.

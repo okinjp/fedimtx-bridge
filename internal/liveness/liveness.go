@@ -1,7 +1,8 @@
 // Package liveness is the periodic upstream check of DB modes (spec 8):
 // once a day plus jitter, serial per host, rate limited, distributed
 // between nodes by the store's claim (SKIP LOCKED on postgres). It records
-// death; what the downstream does about a dead person is M6 (spec 9).
+// death and revival; the account service then applies the on_dead policy
+// to the Matrix side (spec 9).
 package liveness
 
 import (
@@ -40,7 +41,13 @@ type Checker struct {
 	Batch     int
 	// Recompute refreshes a person's active/dead state after a check.
 	Recompute func(ctx context.Context, sub string) error
-	Now       func() time.Time
+	// Reconcile sweeps every person (on_dead policy changes, missed
+	// Matrix calls). Run at startup and then at most hourly; the
+	// per-account Recompute above is what reacts to a fresh death.
+	Reconcile         func(ctx context.Context) error
+	ReconcileInterval time.Duration
+	lastReconcile     time.Time
+	Now               func() time.Time
 	// BaseURL overrides the API base for tests.
 	BaseURL func(a store.Account) string
 }
@@ -142,6 +149,18 @@ func (c *Checker) RunOnce(ctx context.Context) (int, error) {
 		}(accts)
 	}
 	wg.Wait()
+	if c.Reconcile != nil {
+		interval := c.ReconcileInterval
+		if interval == 0 {
+			interval = time.Hour
+		}
+		if c.lastReconcile.IsZero() || c.now().Sub(c.lastReconcile) >= interval {
+			c.lastReconcile = c.now()
+			if err := c.Reconcile(ctx); err != nil && ctx.Err() == nil {
+				slog.Warn("on_dead reconcile failed", "err", err)
+			}
+		}
+	}
 	return len(due), nil
 }
 

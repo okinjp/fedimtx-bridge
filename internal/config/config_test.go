@@ -126,3 +126,46 @@ func TestAllowPrivateHosts(t *testing.T) {
 		}
 	}
 }
+
+func TestOnDead(t *testing.T) {
+	// Defaults: none everywhere.
+	c, err := load(t, base)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if c.OnDead.Any() || c.OnDead.Action("suspended") != "none" ||
+		c.OnDead.Action("memorial") != "none" || c.OnDead.Action("host_gone") != "none" {
+		t.Fatalf("on_dead defaults %+v", c.OnDead)
+	}
+	db := strings.Replace(base, "issuer = ", "mode = \"sqlite\"\nissuer = ", 1) +
+		"\n[database]\npath = \"bridge.db\"\n"
+	db = strings.Replace(db, "sub_key_file = \"s\"", "sub_key_file = \"s\"\nupstream_key_file = \"u\"", 1)
+	matrix := "\n[matrix]\nbase_url = \"https://fediu.casa\"\nserver_name = \"fediu.casa\"\n" +
+		"admin_token_file = \"t\"\nadmin_user_id = \"@admin:fediu.casa\"\nprotect = [\"@okin_p:fediu.casa\"]\n"
+	c, err = load(t, db+"\n[on_dead]\nsuspended = \"lock\"\ndeleted = \"logout\"\n"+matrix)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if c.OnDead.Action("suspended") != "lock" || c.OnDead.Action("memorial") != "logout" ||
+		c.OnDead.Action("host_gone") != "none" || !c.OnDead.Any() {
+		t.Fatalf("on_dead %+v", c.OnDead)
+	}
+	for name, body := range map[string]string{
+		"deactivate not offered": db + "\n[on_dead]\ndeleted = \"deactivate\"\n" + matrix,
+		"unknown action":         db + "\n[on_dead]\nsuspended = \"ban\"\n" + matrix,
+		"stateless lock":         base + "\n[on_dead]\nsuspended = \"lock\"\n" + matrix,
+		"lock without matrix":    db + "\n[on_dead]\nsuspended = \"lock\"\n",
+		"logout without token":   db + "\n[on_dead]\ndeleted = \"logout\"\n[matrix]\nbase_url = \"https://fediu.casa\"\nserver_name = \"fediu.casa\"\n",
+		"bad protect":            db + "\n[matrix]\nprotect = [\"okin_p\"]\n",
+		"bad admin user":         db + "\n[matrix]\nadmin_user_id = \"admin\"\n",
+		"bad base url":           db + "\n[on_dead]\nsuspended = \"lock\"\n[matrix]\nbase_url = \"fediu.casa\"\nserver_name = \"fediu.casa\"\nadmin_token_file = \"t\"\n",
+	} {
+		if _, err := load(t, body); err == nil {
+			t.Errorf("%s: accepted", name)
+		}
+	}
+	// none everywhere needs no matrix section, even in DB mode.
+	if _, err := load(t, db+"\n[on_dead]\nsuspended = \"none\"\n"); err != nil {
+		t.Errorf("none without matrix refused: %v", err)
+	}
+}

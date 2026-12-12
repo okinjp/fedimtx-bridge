@@ -313,3 +313,81 @@ func TestPostgres(t *testing.T) {
 	}
 	s2.Close()
 }
+
+func TestMatrixStateAndFoldLookup(t *testing.T) {
+	s := testStore(t)
+	if err := s.CreatePerson(ctx, Person{Sub: "s1", Localpart: "okin=mi.example"},
+		acct("mi.example", "1", "Okin", "t1")); err != nil {
+		t.Fatal(err)
+	}
+	// Admin CLI lookup ignores case; the stored acct keeps its form.
+	a, err := s.AccountByAcctFold(ctx, "okin@MI.EXAMPLE")
+	if err != nil || a == nil || a.Acct != "Okin@mi.example" {
+		t.Fatalf("fold lookup %+v %v", a, err)
+	}
+	if err := s.SetMatrixLocked(ctx, "s1", true); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.SetMatrixLogout(ctx, "s1", time.Now()); err != nil {
+		t.Fatal(err)
+	}
+	p, _ := s.GetPerson(ctx, "s1")
+	if !p.MatrixLocked || p.MatrixLockedAt.IsZero() || p.MatrixLogoutAt.IsZero() {
+		t.Fatalf("matrix state %+v", p)
+	}
+	// Changing the target account clears the old account's record.
+	if err := s.SetMatrixUserID(ctx, "s1", "@existing:fediu.casa"); err != nil {
+		t.Fatal(err)
+	}
+	p, _ = s.GetPerson(ctx, "s1")
+	if p.MatrixUserID != "@existing:fediu.casa" || p.MatrixLocked || !p.MatrixLogoutAt.IsZero() {
+		t.Fatalf("after set-matrix-user %+v", p)
+	}
+	persons, err := s.ListPersons(ctx)
+	if err != nil || len(persons) != 1 || persons[0].Sub != "s1" {
+		t.Fatalf("list %+v %v", persons, err)
+	}
+	if err := s.SetMatrixUserID(ctx, "nobody", "@x:y"); err != ErrNotFound {
+		t.Errorf("unknown person: %v", err)
+	}
+}
+
+func TestMigrateFromV1(t *testing.T) {
+	// A v1 database (M5) gains the matrix columns without losing rows.
+	path := filepath.Join(t.TempDir(), "bridge.db")
+	key := make([]byte, 32)
+	s, err := OpenSQLite(ctx, path, key)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := s.CreatePerson(ctx, Person{Sub: "s1", Localpart: "a=h"},
+		acct("h", "1", "a", "t1")); err != nil {
+		t.Fatal(err)
+	}
+	// Roll the schema back to v1 by hand, as an M5 database would look.
+	for _, q := range []string{
+		`ALTER TABLE persons DROP COLUMN matrix_user_id`,
+		`ALTER TABLE persons DROP COLUMN matrix_locked`,
+		`ALTER TABLE persons DROP COLUMN matrix_locked_at`,
+		`ALTER TABLE persons DROP COLUMN matrix_logout_at`,
+		`UPDATE schema_meta SET version = 1`,
+	} {
+		if _, err := s.db.Exec(q); err != nil {
+			t.Fatal(err)
+		}
+	}
+	s.Close()
+	s2, err := OpenSQLite(ctx, path, key)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s2.Close()
+	p, err := s2.GetPerson(ctx, "s1")
+	if err != nil || p == nil || p.Localpart != "a=h" || p.MatrixLocked {
+		t.Fatalf("migrated person %+v %v", p, err)
+	}
+	var v int
+	if err := s2.db.QueryRow(`SELECT version FROM schema_meta`).Scan(&v); err != nil || v != schemaVersion {
+		t.Errorf("schema version %d %v", v, err)
+	}
+}

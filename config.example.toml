@@ -63,6 +63,34 @@ deny = []
 [liveness]
 grace_days = 30
 
+# 失効時の Matrix 側の動作(DB モードのみ、仕様書9章)。理由ごとに
+# none(既定。既存の Matrix セッションに触らない)/ lock / logout。
+# lock はアカウントをロックし(全セッションが 401)、上流が復活すれば
+# 自動で解除する。logout は全デバイスをログアウトする(復活すれば
+# ログインし直せる)。無効化(deactivate)は取り消せないので選択肢に無い。
+# サーバー管理者のアカウントはロック・ログアウトしない。
+[on_dead]
+suspended = "none"
+deleted = "none"    # 追悼(memorial)もここ
+host_gone = "none"
+
+# on_dead と管理 CLI(whois の associate 文)が使う Matrix 側の情報。
+# lock / logout を選んだら base_url・server_name・admin_token_file が必須。
+[matrix]
+# ホームサーバーの client/admin API が答える場所。管理者トークンが
+# 通るので https を使う(http は閉じたネットワークのラボ用)。
+# base_url = "https://fediu.casa"
+# ユーザー ID の @localpart:server_name の部分。base_url のホストと
+# 違うことがある。whois の associate 文にも使うので、on_dead が
+# none でも書いておくとよい。
+# server_name = "fediu.casa"
+# サーバー管理者ユーザーのアクセストークンを書いたファイル。
+# admin_token_file = "/etc/fedimtx-bridge/matrix-admin.token"
+# その管理者ユーザーの ID。ロック・ログアウトの対象にしない。
+# admin_user_id = "@admin:fediu.casa"
+# ほかに絶対にロック・ログアウトしない Matrix ユーザー ID。
+# protect = ["@okin_p:fediu.casa"]
+
 # 新規作成の関門。0 か false で無効
 [gates]
 reject_bots = true

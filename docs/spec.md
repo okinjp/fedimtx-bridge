@@ -1,6 +1,6 @@
-# Fediverse OIDC ブリッジ 仕様書 v1.3
+# Fediverse OIDC ブリッジ 仕様書 v1.4
 
-2026-12-11 確定版(v1.2: Misskey・Mastodon・Tuwunel 2.1.0 のソース確認と上流トークン revoke 方針を反映。v1.3: stateless の関門と正規ホストの検証を追記)。経緯と実測の記録は fedi-oidc-bridge.md(追記ログ)にある。
+2026-12-11 確定版(v1.2: Misskey・Mastodon・Tuwunel 2.1.0 のソース確認と上流トークン revoke 方針を反映。v1.3: stateless の関門と正規ホストの検証を追記。v1.4: 2026-12-12、M6 実装に合わせて on_dead の設定形・対象アカウントの決め方・管理 CLI を追記)。経緯と実測の記録は fedi-oidc-bridge.md(追記ログ)にある。
 
 ## 1. 目的と範囲
 - Misskey・Mastodon 系のアカウントで本人確認し、下流には普通の OpenID Connect Provider(OP)として見せる
@@ -10,7 +10,7 @@
 ## 2. 動作モード
 | モード | 保存先 | 向き | 使えない機能 |
 |---|---|---|---|
-| stateless | なし | 単一ドメイン・小規模 | 複数アカウントの束ね、定期生存確認、失効時ログアウト |
+| stateless | なし | 単一ドメイン・小規模 | 複数アカウントの束ね、定期生存確認、失効時の lock・logout |
 | sqlite | SQLite | 単一ノード | 複数ノード |
 | postgres | PostgreSQL | 冗長・分散 | なし |
 
@@ -112,9 +112,19 @@
   - lock: アカウントをロック(MSC3939)。全セッションが 401 になり、ログインも拒否される。解除すれば元に戻る。上流が復活したら自動で解除
   - logout: 全デバイスをログアウト(Synapse 互換管理 API で一覧と一括削除)
 - lock・logout は Tuwunel の管理 HTTP API を管理者ユーザーのアクセストークンで呼ぶ。管理ルームのボットは不要
+  - lock: `PUT /_matrix/client/v1/admin/lock/{userId}` に `{"locked": true|false}`(MSC3939、MSC4323 のエンドポイント)
+  - logout: `GET /_synapse/admin/v2/users/{userId}/devices` で一覧し、`POST .../delete_devices` で一括削除
+  - 管理者トークンはファイルで渡す(`[matrix] admin_token_file`)。リダイレクトは追わない(トークンを他ホストへ漏らさない)
 - サーバー管理者のアカウントはロックできない
-- アカウント無効化(deactivate)は取り消せないので選択肢に入れない
-- stateless では使えない
+  - ブリッジ側でも対象にしない: `[matrix] admin_user_id` と `protect` の列挙に加え、呼ぶ前に `GET /_synapse/admin/v1/users/{userId}/admin` で管理者か確かめる(このエンドポイントが無いサーバーでは列挙とサーバー側の拒否に頼る)。確認自体が失敗したら、その回は実行せず後で再試行する
+- アカウント無効化(deactivate)は取り消せないので選択肢に入れない。設定に書くと起動時に拒否する
+- stateless では使えない。設定すると起動時に拒否する
+- 設定は `[on_dead]` に理由ごとの値、接続先は `[matrix]`(base_url・server_name・admin_token_file)。追悼(memorial)は deleted の設定に従う
+- 対象の Matrix アカウントは `@<localpart>:<server_name>`。既存アカウントを associate で紐づけた場合はブリッジからは分からないので、管理 CLI `set-matrix-user @user@host @mxid:server` で記録する
+- 判定は「その人の有効なアカウントが1つも無い」ことが条件(5章)。理由が複数あるときは強い方(lock > logout > none)を採る。生きているアカウントが1つでもあれば何もしない
+- logout は1回の死亡につき1回だけ。復活で記録を消し、次の死亡でまた実行する。lock はブリッジが掛けたものだけを記録し、復活時(ログイン・追加・生存確認のいずれでも)に自動で解除する。管理者が手で掛けたロックは解除しない。退会時もブリッジのロックは外す
+- 既定 none のときは既存セッションに触らない。ただし以前の設定でブリッジが掛けたロックが残っていれば、それだけは外す
+- 呼び出しに失敗したら記録を変えず、次の生存確認・ログイン・1時間ごとの突き合わせで再試行する。対象アカウントが Matrix 側に無い(404)場合は「掛けるものが無い」として記録し、無限に再試行しない(set-matrix-user で記録を消せる)
 
 ## 10. OIDC Provider
 ### エンドポイント
@@ -181,17 +191,19 @@ unique_id_fallbacks = false
 ### 既存 Matrix アカウントとの紐づけ
 - `!admin query oauth associate fedi-bridge @user:fediu.casa --claim sub=<sub>`(承認は24時間・メモリ保持・1回の利用で消費)
 - ブリッジの管理 CLI `whois @user@host` が sub を出し、associate 文をそのまま出力する
+  - 文中の Matrix ユーザーは、引数で既存アカウントを指定すればそれ、無ければ `@<localpart>:<server_name>`。クライアント ID は設定に1つだけならそれ、複数なら `-client` で指定
+  - 管理 CLI は DB モード専用(記録が無い stateless では引けない)。ほかに `held list` / `held approve <host>`(6章の保留ホスト承認)、`set-matrix-user`(9章の対象記録)、`unlock @user@host`(ブリッジのロックを手で外す)がある
 
 ## 12. 保存データ
 ### DB(sqlite / postgres)
-- persons: sub、作成日時、状態、primary
+- persons: sub、作成日時、状態、primary、対象 Matrix ユーザー ID(任意)、ブリッジが掛けたロックと logout の記録(9章)
 - upstream_accounts: (正規ホスト, 内部 ID) 一意、person、acct、暗号化トークン、生存確認の列(最終成功、失敗回数、猶予開始、死亡フラグ)
 - mastodon_apps: ホスト、client_id、secret(消えても再登録できるキャッシュ)
 - 保留ホスト(濫用対策の自動保留)
 
 ### 設定ファイル(全ノードに配布)
 - 署名鍵、Cookie・コード用の暗号鍵、sub 用の鍵、上流トークン用の暗号鍵
-- クライアント登録、許可・拒否リスト、関門の設定、localpart テンプレート、on_dead
+- クライアント登録、許可・拒否リスト、関門の設定、localpart テンプレート、on_dead、Matrix 管理者トークンのファイル
 
 ### 運用
 - 鍵は DB と別ファイル・別バックアップ
