@@ -33,6 +33,7 @@ type Config struct {
 	Localpart Localpart `toml:"localpart"`
 	Database  Database  `toml:"database"`
 	Liveness  Liveness  `toml:"liveness"`
+	Session   Session   `toml:"session"`
 	OnDead    OnDead    `toml:"on_dead"`
 	Matrix    Matrix    `toml:"matrix"`
 }
@@ -107,6 +108,21 @@ type Liveness struct {
 	// GraceDays is how long a host may stay unreachable before its
 	// accounts count as dead (host_gone). Default 30.
 	GraceDays *int `toml:"grace_days"`
+}
+
+// Session tunes the step-up re-authentication for account management
+// (spec 5). DB modes only: stateless has no bridge session. The windows
+// are how fresh the person's own last upstream authentication must be;
+// linking another account gets the longer window, unlinking and
+// withdrawal the shorter one. Liveness checks never count: they prove
+// the account exists, not that the person is present.
+type Session struct {
+	// LinkFreshMinutes is the freshness window for starting to link
+	// another account. Default 60.
+	LinkFreshMinutes *int `toml:"link_fresh_minutes"`
+	// DestructiveFreshMinutes is the freshness window for unlinking an
+	// account and for withdrawal. Default 15.
+	DestructiveFreshMinutes *int `toml:"destructive_fresh_minutes"`
 }
 
 // Servers is which upstream servers may be used (spec 6).
@@ -264,6 +280,19 @@ func (c *Config) Validate() error {
 	setDefault(&c.Liveness.GraceDays, 30)
 	if *c.Liveness.GraceDays < 0 {
 		errs = append(errs, errors.New("liveness.grace_days must not be negative"))
+	}
+	setDefault(&c.Session.LinkFreshMinutes, 60)
+	setDefault(&c.Session.DestructiveFreshMinutes, 15)
+	for name, v := range map[string]int{
+		"link_fresh_minutes":        *c.Session.LinkFreshMinutes,
+		"destructive_fresh_minutes": *c.Session.DestructiveFreshMinutes,
+	} {
+		// At least a minute: re-authentication is followed by repeating
+		// the operation, so a zero window could never be satisfied.
+		// At most the session's own 30 days.
+		if v < 1 || v > 30*24*60 {
+			errs = append(errs, fmt.Errorf("session.%s must be between 1 and %d", name, 30*24*60))
+		}
 	}
 	errs = append(errs, c.validateOnDead()...)
 	switch c.Servers.Mode {

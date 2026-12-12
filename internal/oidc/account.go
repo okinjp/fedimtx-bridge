@@ -11,37 +11,62 @@ import (
 // (spec 5: only while logged in to the bridge), unlink, choose the
 // primary, withdraw. Every action is a same-origin POST; the session
 // cookie is SameSite=Lax and the Origin header is checked when present.
+//
+// The session alone is not enough for the destructive operations: a
+// stolen session cookie must not be able to unlink the real accounts
+// or withdraw the person. Linking requires the person's own last
+// upstream authentication to be within the link window, unlinking and
+// withdrawal within the shorter destructive window; past that, the
+// person re-authenticates with an already-linked account first
+// (step-up, spec 5) and then repeats the operation.
 
 type accountPageData struct {
 	Accounts []AccountInfo
 	Notice   string
 	Error    string
+	// Reauth shows the re-authentication form: the last operation was
+	// refused because the session's authentication was not fresh.
+	Reauth bool
 }
 
 func (p *Provider) registerAccount(mux *http.ServeMux) {
 	mux.Handle("GET /account", secure(http.HandlerFunc(p.accountPage)))
 	mux.Handle("POST /account/link", secure(http.HandlerFunc(p.accountLink)))
+	mux.Handle("POST /account/reauth", secure(http.HandlerFunc(p.accountReauth)))
 	mux.Handle("POST /account/unlink", secure(http.HandlerFunc(p.accountAction("unlink"))))
 	mux.Handle("POST /account/primary", secure(http.HandlerFunc(p.accountAction("primary"))))
 	mux.Handle("POST /account/withdraw", secure(http.HandlerFunc(p.accountAction("withdraw"))))
 	mux.Handle("POST /account/logout", secure(http.HandlerFunc(p.accountAction("logout"))))
 }
 
-// accountSession returns the session sub, or renders the refusal.
-func (p *Provider) accountSession(w http.ResponseWriter, r *http.Request) (string, bool) {
+// accountSession returns the validated session, or renders the refusal.
+// Validation includes the generation check, so a session issued before
+// withdrawal, re-registration or an admin generation bump is refused
+// even though its cookie has not expired (spec 5).
+func (p *Provider) accountSession(w http.ResponseWriter, r *http.Request) (session, bool) {
 	if p.Accounts == nil || p.Auth == nil {
 		http.NotFound(w, r)
-		return "", false
+		return session{}, false
 	}
-	sub, ok := p.getSession(r)
+	s, ok, err := p.validSession(r)
+	if err != nil {
+		slog.Warn("session check failed", "err", err)
+		http.Error(w, "internal error", http.StatusInternalServerError)
+		return session{}, false
+	}
 	if !ok {
+		p.clearSession(w)
 		p.page(w, http.StatusForbidden, pageData{Error: "ブリッジへのログインが必要です。まず通常のログインを済ませてください。"})
-		return "", false
+		return session{}, false
 	}
-	return sub, true
+	return s, true
 }
 
 func (p *Provider) renderAccount(w http.ResponseWriter, r *http.Request, sub, notice, errMsg string) {
+	p.renderAccountReauth(w, r, sub, notice, errMsg, false)
+}
+
+func (p *Provider) renderAccountReauth(w http.ResponseWriter, r *http.Request, sub, notice, errMsg string, reauth bool) {
 	accts, err := p.Accounts.Accounts(r.Context(), sub)
 	if err != nil {
 		slog.Warn("account list failed", "err", err)
@@ -54,70 +79,124 @@ func (p *Provider) renderAccount(w http.ResponseWriter, r *http.Request, sub, no
 		return
 	}
 	w.Header().Set("Content-Type", "text/html; charset=utf-8")
-	_ = accountTmpl.Execute(w, accountPageData{Accounts: accts, Notice: notice, Error: errMsg})
+	_ = accountTmpl.Execute(w, accountPageData{
+		Accounts: accts, Notice: notice, Error: errMsg, Reauth: reauth,
+	})
+}
+
+// needReauth refuses an operation whose step-up window has passed and
+// shows the re-authentication form instead. The operation is not
+// queued: after re-authenticating, the person repeats it.
+func (p *Provider) needReauth(w http.ResponseWriter, r *http.Request, sub string) {
+	p.renderAccountReauth(w, r, sub, "",
+		"前回の本人確認から時間が経っています。紐づいているアカウントで本人確認をやり直してから、操作をもう一度行ってください。",
+		true)
 }
 
 func (p *Provider) accountPage(w http.ResponseWriter, r *http.Request) {
-	sub, ok := p.accountSession(w, r)
+	s, ok := p.accountSession(w, r)
 	if !ok {
 		return
 	}
 	notice := ""
-	if r.URL.Query().Get("linked") == "1" {
+	switch {
+	case r.URL.Query().Get("linked") == "1":
 		notice = "アカウントを追加しました。"
+	case r.URL.Query().Get("reauth") == "1":
+		notice = "本人確認をやり直しました。操作をもう一度行ってください。"
 	}
-	p.renderAccount(w, r, sub, notice, "")
+	p.renderAccount(w, r, s.Sub, notice, "")
+}
+
+// startUpstream resolves the handle and sends the browser upstream for
+// an account-management flow (link or reauth). It renders the account
+// page with an error and returns false when it cannot start.
+func (p *Provider) startUpstream(w http.ResponseWriter, r *http.Request, sub, input string, f *flow) bool {
+	t, err := p.Resolver.Resolve(r.Context(), input)
+	if err != nil {
+		p.renderAccount(w, r, sub, "", userMessage(err, "このサーバーにはログインできません。"))
+		return false
+	}
+	up, ok := p.Upstreams[t.Method]
+	if !ok {
+		p.renderAccount(w, r, sub, "", "このサーバーの方式には対応していません。")
+		return false
+	}
+	dest, state, err := up.Start(r.Context(), t, p.callbackURL(t.Method))
+	if err != nil {
+		slog.Warn("account flow start failed", "host", t.Host, "method", t.Method, "err", err)
+		p.renderAccount(w, r, sub, "", userMessage(err, "サーバーに接続できませんでした。"))
+		return false
+	}
+	f.Target, f.Up = &t, state
+	if err := p.setFlow(w, f); err != nil {
+		http.Error(w, "internal error", http.StatusInternalServerError)
+		return false
+	}
+	http.Redirect(w, r, dest, http.StatusSeeOther)
+	return true
+}
+
+func sameOrigin(w http.ResponseWriter, r *http.Request, issuer string) bool {
+	if o := r.Header.Get("Origin"); o != "" && o != originOf(issuer) {
+		http.Error(w, "cross-origin request", http.StatusForbidden)
+		return false
+	}
+	return true
 }
 
 // accountLink starts an upstream login whose result is linked to the
-// session's person instead of issuing a code.
+// session's person instead of issuing a code. The session's own
+// authentication must be fresh: proving the new account alone does not
+// prove the person the session belongs to.
 func (p *Provider) accountLink(w http.ResponseWriter, r *http.Request) {
-	sub, ok := p.accountSession(w, r)
+	s, ok := p.accountSession(w, r)
 	if !ok {
 		return
 	}
-	if o := r.Header.Get("Origin"); o != "" && o != originOf(p.Issuer) {
-		http.Error(w, "cross-origin request", http.StatusForbidden)
+	if !sameOrigin(w, r, p.Issuer) {
+		return
+	}
+	if !p.freshAuth(s, p.linkFresh()) {
+		p.needReauth(w, r, s.Sub)
 		return
 	}
 	r.Body = http.MaxBytesReader(w, r.Body, 4096)
 	input := strings.TrimSpace(r.PostFormValue("handle"))
 	if input == "" {
-		p.renderAccount(w, r, sub, "", "追加するアカウントかサーバーを入力してください。")
+		p.renderAccount(w, r, s.Sub, "", "追加するアカウントかサーバーを入力してください。")
 		return
 	}
-	t, err := p.Resolver.Resolve(r.Context(), input)
-	if err != nil {
-		p.renderAccount(w, r, sub, "", userMessage(err, "このサーバーにはログインできません。"))
-		return
-	}
-	up, ok := p.Upstreams[t.Method]
+	p.startUpstream(w, r, s.Sub, input, &flow{LinkSub: s.Sub})
+}
+
+// accountReauth starts an upstream login with an already-linked
+// account to refresh the session's authentication time (step-up).
+func (p *Provider) accountReauth(w http.ResponseWriter, r *http.Request) {
+	s, ok := p.accountSession(w, r)
 	if !ok {
-		p.renderAccount(w, r, sub, "", "このサーバーの方式には対応していません。")
 		return
 	}
-	dest, state, err := up.Start(r.Context(), t, p.callbackURL(t.Method))
-	if err != nil {
-		slog.Warn("link start failed", "host", t.Host, "method", t.Method, "err", err)
-		p.renderAccount(w, r, sub, "", userMessage(err, "サーバーに接続できませんでした。"))
+	if !sameOrigin(w, r, p.Issuer) {
 		return
 	}
-	f := &flow{LinkSub: sub, Target: &t, Up: state}
-	if err := p.setFlow(w, f); err != nil {
-		http.Error(w, "internal error", http.StatusInternalServerError)
+	r.Body = http.MaxBytesReader(w, r.Body, 4096)
+	input := strings.TrimSpace(r.PostFormValue("handle"))
+	if input == "" {
+		p.renderAccountReauth(w, r, s.Sub, "", "紐づいているアカウントを入力してください。", true)
 		return
 	}
-	http.Redirect(w, r, dest, http.StatusSeeOther)
+	p.startUpstream(w, r, s.Sub, input, &flow{ReauthSub: s.Sub})
 }
 
 func (p *Provider) accountAction(action string) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
-		sub, ok := p.accountSession(w, r)
+		s, ok := p.accountSession(w, r)
 		if !ok {
 			return
 		}
-		if o := r.Header.Get("Origin"); o != "" && o != originOf(p.Issuer) {
-			http.Error(w, "cross-origin request", http.StatusForbidden)
+		sub := s.Sub
+		if !sameOrigin(w, r, p.Issuer) {
 			return
 		}
 		r.Body = http.MaxBytesReader(w, r.Body, 4096)
@@ -126,14 +205,24 @@ func (p *Provider) accountAction(action string) http.HandlerFunc {
 		notice := ""
 		switch action {
 		case "unlink":
+			if !p.freshAuth(s, p.destructiveFresh()) {
+				p.needReauth(w, r, sub)
+				return
+			}
 			err = p.Accounts.Unlink(r.Context(), sub, host, id)
 			notice = "アカウントを外しました。"
 		case "primary":
+			// Not destructive and reversible from this page, so no
+			// step-up: the session alone is enough.
 			err = p.Accounts.SetPrimary(r.Context(), sub, host, id)
 			notice = "主アカウントを変更しました。Matrix のユーザー名は変わりません。"
 		case "withdraw":
 			if r.PostFormValue("confirm") != "yes" {
 				p.renderAccount(w, r, sub, "", "退会する場合は確認のチェックを入れてください。")
+				return
+			}
+			if !p.freshAuth(s, p.destructiveFresh()) {
+				p.needReauth(w, r, sub)
 				return
 			}
 			err = p.Accounts.Withdraw(r.Context(), sub)
@@ -171,6 +260,13 @@ small{color:#555}
 <h1>アカウント</h1>
 {{if .Notice}}<p class="notice">{{.Notice}}</p>{{end}}
 {{if .Error}}<p class="err">{{.Error}}</p>{{end}}
+{{if .Reauth}}<h2>本人確認のやり直し</h2>
+<p><small>上に紐づいているアカウントのどれかでログイン確認をします。終わったら、したかった操作をもう一度行ってください。</small></p>
+<form method="post" action="/account/reauth">
+<label>アカウント(@user@example.com)かサーバー名 <input name="handle" required></label>
+<button type="submit">本人確認をやり直す</button>
+</form>
+{{end}}
 <p>紐づいているアカウント:</p>
 <ul>
 {{range .Accounts}}<li>{{.Acct}} <small>({{.Software}})</small>{{if .Primary}} <strong>主アカウント</strong>{{end}}{{if .Dead}} <span class="err">失効: {{.Dead}}</span>{{end}}
@@ -179,13 +275,13 @@ small{color:#555}
 </li>{{end}}
 </ul>
 <h2>アカウントを追加</h2>
-<p><small>追加するアカウントでもログイン確認をします。両方を操作できることが確認できたときだけ紐づきます。</small></p>
+<p><small>追加するアカウントでもログイン確認をします。ブリッジへの本人確認が新しいうちに、両方を操作できることが確認できたときだけ紐づきます。本人確認が古くなっている場合は、先に紐づいているアカウントで本人確認をやり直してから追加してください。</small></p>
 <form method="post" action="/account/link">
 <label>アカウント(@user@example.com)かサーバー名 <input name="handle" required></label>
 <button type="submit">追加する</button>
 </form>
 <h2>退会</h2>
-<p><small>保持している連携を取り消し、ブリッジのデータを削除します。Matrix のアカウント自体は残ります。</small></p>
+<p><small>保持している連携を取り消し、ブリッジのデータを削除します。Matrix のアカウント自体は残ります。アカウントを外す操作と退会は、本人確認が新しいうちだけできます。古くなっている場合は先に本人確認をやり直してください。</small></p>
 <form method="post" action="/account/withdraw">
 <label><input type="checkbox" name="confirm" value="yes"> 退会します</label>
 <button type="submit">退会する</button>

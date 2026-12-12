@@ -112,6 +112,10 @@ type AuthResult struct {
 	Sub       string
 	Identity  identity.Identity
 	Localpart string
+	// SessionGen is the person's session generation (spec 5); the
+	// bridge session issued for this login carries it, and a later
+	// generation bump invalidates that session.
+	SessionGen int64
 }
 
 // Authenticator is the DB-mode login path (M5). When set, it replaces the
@@ -123,6 +127,11 @@ type Authenticator interface {
 	// Link adds the just-proven upstream account to the person sub
 	// (spec 5: only while logged in to the bridge).
 	Link(ctx context.Context, sub string, t Target, method string, id identity.Identity) error
+	// Reauth is the step-up proof for account management (spec 5): the
+	// just-proven upstream account must already be linked to the person
+	// sub — someone else's account proves nothing about this person.
+	// It returns the person's current session generation.
+	Reauth(ctx context.Context, sub string, t Target, method string, id identity.Identity) (int64, error)
 }
 
 // AccountInfo is one linked account as the account page shows it.
@@ -137,6 +146,12 @@ type AccountInfo struct {
 
 // AccountManager backs the /account page in DB modes.
 type AccountManager interface {
+	// SessionValid says whether a bridge session issued under gen is
+	// still the person's current generation (spec 5). A withdrawn or
+	// re-registered person, or an admin generation bump after a theft,
+	// makes older sessions invalid even though their cookie has not
+	// expired.
+	SessionValid(ctx context.Context, sub string, gen int64) (bool, error)
 	Accounts(ctx context.Context, sub string) ([]AccountInfo, error)
 	Unlink(ctx context.Context, sub, host, id string) error
 	SetPrimary(ctx context.Context, sub, host, id string) error
@@ -168,7 +183,13 @@ type Provider struct {
 	Auth     Authenticator
 	Accounts AccountManager
 	Session  bool
-	Now      func() time.Time
+	// LinkFresh and DestructiveFresh are the step-up windows (spec 5):
+	// how fresh the person's own last upstream authentication must be
+	// to start linking another account, or to unlink / withdraw.
+	// Zero keeps the defaults (60 and 15 minutes).
+	LinkFresh        time.Duration
+	DestructiveFresh time.Duration
+	Now              func() time.Time
 	// Insecure drops the Secure flag and __Host- prefix on the cookie. Tests only.
 	Insecure bool
 }

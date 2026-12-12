@@ -125,6 +125,8 @@ func admin(cmd string, args []string) error {
 		return e.setMatrixUser(ctx, positional)
 	case "unlock":
 		return e.unlock(ctx, positional)
+	case "revoke-sessions":
+		return e.revokeSessions(ctx, positional)
 	}
 	return fmt.Errorf("unknown admin command %q", cmd)
 }
@@ -149,6 +151,7 @@ func (e *adminEnv) whois(ctx context.Context, args []string, clientID string) er
 	fmt.Printf("sub: %s\n", p.Sub)
 	fmt.Printf("state: %s\n", p.State)
 	fmt.Printf("localpart: %s\n", p.Localpart)
+	fmt.Printf("session generation: %d\n", p.SessionGen)
 	if id := e.matrixUserID(p); id != "" {
 		note := ""
 		if p.MatrixUserID == "" {
@@ -295,5 +298,28 @@ func (e *adminEnv) unlock(ctx context.Context, args []string) error {
 	if p.State == "dead" && e.cfg.OnDead.Any() {
 		fmt.Println("note: the person is still dead; if on_dead says lock for their reason, the bridge will lock again")
 	}
+	return nil
+}
+
+// revokeSessions bumps the person's session generation, invalidating
+// every bridge session issued so far (spec 5). It is the response to a
+// possibly stolen session cookie: account management stops at once,
+// and the person gets a fresh session at their next downstream login.
+// Downstream (Matrix) sessions are not touched; on_dead's lock/logout
+// are the tools for those.
+func (e *adminEnv) revokeSessions(ctx context.Context, args []string) error {
+	if len(args) != 1 {
+		return errors.New("usage: fedimtx-bridge revoke-sessions [-config path] @user@host")
+	}
+	a, p, err := e.personFor(ctx, args[0])
+	if err != nil {
+		return err
+	}
+	gen, err := e.st.BumpSessionGen(ctx, p.Sub)
+	if err != nil {
+		return err
+	}
+	_ = e.st.Audit(ctx, "sessions_revoked", p.Sub, a.Acct, "admin CLI")
+	fmt.Printf("@%s: bridge sessions invalidated (generation %d); the next login issues a fresh one\n", a.Acct, gen)
 	return nil
 }

@@ -16,6 +16,7 @@ fedimtx-bridge check -config config.toml
 fedimtx-bridge serve -config config.toml   # DB モードでは起動時にマイグレーションと生存確認が始まる
 fedimtx-bridge whois -config config.toml @user@host   # sub と associate 文(DB モード)
 fedimtx-bridge held -config config.toml list         # 保留ホストの一覧と承認(held approve <host>)
+fedimtx-bridge revoke-sessions -config config.toml @user@host  # ブリッジセッションを無効化
 ```
 
 設定は [config.example.toml](config.example.toml) を参照。
@@ -24,6 +25,8 @@ DB モードの移行注意(仕様書4章・12章):
 
 - Mastodon で正規ドメイン(LOCAL_DOMAIN)と API のホスト(WEB_DOMAIN)が違うサーバーの利用者は、api_host が記録される前の行が残っていると生存確認が正規ドメイン宛てになる。再ログインで直るので、on_dead(lock・logout)を有効化するのは対象者全員が一度再ログインしてからにする
 - 起動時のマイグレーションで localpart の重複や大小文字だけ違う acct が見つかると、勝手に統合・改名せず、重複を示して起動を止める。手で解消してから再起動する
+- DB モードでは下流ログインのたびに30日のブリッジセッション Cookie を発行し、アカウント管理(/account)に使う。アカウントの追加は本人の上流認証から60分以内、外す・退会は15分以内でなければ、連結済みアカウントでの再認証を求める(仕様書5章、`[session]` で変更可)。セッション Cookie の盗難が疑われるときは `revoke-sessions` でその人のセッションをすべて無効化できる。退会後に同じアカウントで再登録しても、退会前のセッションは復活しない
+- ブリッジ本体は平文 HTTP で待ち受けるので、TLS 終端プロキシの後ろに置き、プロキシ側で HSTS を付けること(仕様書12章)
 
 ## 進み具合
 

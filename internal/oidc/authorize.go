@@ -25,6 +25,11 @@ type flow struct {
 	// LinkSub, when set, makes this an account-linking flow for that
 	// person instead of a downstream login (spec 5). No code is issued.
 	LinkSub string `json:"ls,omitempty"`
+	// ReauthSub, when set, makes this a step-up re-authentication for
+	// that person (spec 5): the upstream account proven must already be
+	// linked to them, and success only refreshes the session's
+	// authentication time. No code is issued.
+	ReauthSub string `json:"rs,omitempty"`
 }
 
 // code is the authorization code, a sealed self-contained token (CodeTTL).
@@ -184,9 +189,50 @@ func (p *Provider) login(w http.ResponseWriter, r *http.Request) {
 func (p *Provider) callbackURL(method string) string { return p.Issuer + "/callback/" + method }
 
 // session is the bridge login kept for account linking/management (DB
-// modes). It never substitutes for an upstream login downstream.
+// modes). It never substitutes for an upstream login downstream: every
+// downstream login goes upstream again. Gen is the person's session
+// generation at issue time; a generation bump (withdrawal and
+// re-registration, or the admin CLI after a theft) invalidates it
+// before its 30 days run out. AuthAt is when the person themselves
+// last authenticated upstream (the downstream login that issued this
+// session, or a step-up re-authentication) in Unix nanoseconds; the
+// destructive account operations require it to be fresh (spec 5).
+// Liveness checks never move it: they prove the account exists, not
+// that the person is present.
 type session struct {
-	Sub string `json:"sub"`
+	Sub    string `json:"sub"`
+	Gen    int64  `json:"gen"`
+	AuthAt int64  `json:"auth_at"` // Unix nanoseconds
+}
+
+// Step-up windows (spec 5) when the provider is not configured.
+const (
+	DefaultLinkFresh        = 60 * time.Minute
+	DefaultDestructiveFresh = 15 * time.Minute
+)
+
+func (p *Provider) linkFresh() time.Duration {
+	if p.LinkFresh > 0 {
+		return p.LinkFresh
+	}
+	return DefaultLinkFresh
+}
+
+func (p *Provider) destructiveFresh() time.Duration {
+	if p.DestructiveFresh > 0 {
+		return p.DestructiveFresh
+	}
+	return DefaultDestructiveFresh
+}
+
+// freshAuth says whether the session's last upstream authentication is
+// within window. A session without an authentication time (issued
+// before step-up existed) is never fresh.
+func (p *Provider) freshAuth(s session, window time.Duration) bool {
+	if s.AuthAt <= 0 {
+		return false
+	}
+	return p.now().Sub(time.Unix(0, s.AuthAt)) <= window
 }
 
 func (p *Provider) sessionCookieName() string {
@@ -196,8 +242,9 @@ func (p *Provider) sessionCookieName() string {
 	return "__Host-fmb-session"
 }
 
-func (p *Provider) setSession(w http.ResponseWriter, sub string) {
-	v, err := p.Flow.Seal(sessionPurpose, session{Sub: sub}, SessionTTL)
+func (p *Provider) setSession(w http.ResponseWriter, sub string, gen int64) {
+	v, err := p.Flow.Seal(sessionPurpose,
+		session{Sub: sub, Gen: gen, AuthAt: p.now().UnixNano()}, SessionTTL)
 	if err != nil {
 		slog.Warn("session seal failed", "err", err)
 		return
@@ -215,16 +262,37 @@ func (p *Provider) clearSession(w http.ResponseWriter) {
 	})
 }
 
-func (p *Provider) getSession(r *http.Request) (string, bool) {
+func (p *Provider) getSession(r *http.Request) (session, bool) {
 	c, err := r.Cookie(p.sessionCookieName())
 	if err != nil {
-		return "", false
+		return session{}, false
 	}
 	var s session
 	if p.Flow.Open(sessionPurpose, c.Value, &s) != nil || s.Sub == "" {
-		return "", false
+		return session{}, false
 	}
-	return s.Sub, true
+	return s, true
+}
+
+// validSession is getSession plus the generation check against the
+// database (spec 5): the cookie alone is not enough, because a session
+// must stop working when the person withdraws, re-registers, or an
+// admin bumps the generation after a theft. Without an account
+// manager there is nothing to check against, so the session is refused
+// rather than trusted on the cookie alone.
+func (p *Provider) validSession(r *http.Request) (session, bool, error) {
+	s, ok := p.getSession(r)
+	if !ok {
+		return session{}, false, nil
+	}
+	if p.Accounts == nil {
+		return session{}, false, nil
+	}
+	valid, err := p.Accounts.SessionValid(r.Context(), s.Sub, s.Gen)
+	if err != nil || !valid {
+		return session{}, false, err
+	}
+	return s, true, nil
 }
 
 // callback finishes the upstream login and returns a code to the client.
@@ -247,6 +315,12 @@ func (p *Provider) callback(w http.ResponseWriter, r *http.Request) {
 		id.Token = ""
 	}
 	if errors.Is(err, ErrDenied) {
+		if f.LinkSub != "" || f.ReauthSub != "" {
+			// Account management flows have no downstream client to
+			// redirect an error to.
+			p.page(w, http.StatusForbidden, pageData{Error: "サーバーでのログインが許可されませんでした。"})
+			return
+		}
 		redirectError(w, r, f, "access_denied", "")
 		return
 	}
@@ -278,14 +352,47 @@ func (p *Provider) callback(w http.ResponseWriter, r *http.Request) {
 			f.Target.APIHost = strings.ToLower(server)
 		}
 	}
+	if f.ReauthSub != "" {
+		// Step-up re-authentication (spec 5): the session must still be
+		// the same person, and the account just proven must already be
+		// linked to them. Success reissues the session with a fresh
+		// authentication time; the operation itself is then repeated.
+		if p.Auth == nil {
+			p.page(w, http.StatusBadRequest, pageData{Error: "このモードでは本人確認のやり直しはできません。"})
+			return
+		}
+		if s, ok, verr := p.validSession(r); verr != nil {
+			slog.Warn("session check failed", "err", verr)
+			http.Error(w, "internal error", http.StatusInternalServerError)
+			return
+		} else if !ok || s.Sub != f.ReauthSub {
+			p.page(w, http.StatusForbidden, pageData{Error: "ブリッジへのログインが切れました。ログインし直してください。"})
+			return
+		}
+		gen, err := p.Auth.Reauth(r.Context(), f.ReauthSub, *f.Target, method, id)
+		if err != nil {
+			slog.Info("reauth refused", "acct", id.Acct(), "err", err)
+			p.page(w, http.StatusForbidden, pageData{Error: userMessage(err, "本人確認をやり直せませんでした。紐づいているアカウントでログインしてください。")})
+			return
+		}
+		p.setSession(w, f.ReauthSub, gen)
+		http.Redirect(w, r, p.Issuer+"/account?reauth=1", http.StatusSeeOther)
+		return
+	}
 	if f.LinkSub != "" {
 		// Account linking (spec 5): the session must still be the same
-		// person who started the flow.
+		// person who started the flow, under the same generation.
+		// Freshness was checked when the flow started; the flow cookie
+		// itself lives 10 minutes.
 		if p.Auth == nil {
 			p.page(w, http.StatusBadRequest, pageData{Error: "このモードではアカウントの追加はできません。"})
 			return
 		}
-		if sub, ok := p.getSession(r); !ok || sub != f.LinkSub {
+		if s, ok, verr := p.validSession(r); verr != nil {
+			slog.Warn("session check failed", "err", verr)
+			http.Error(w, "internal error", http.StatusInternalServerError)
+			return
+		} else if !ok || s.Sub != f.LinkSub {
 			p.page(w, http.StatusForbidden, pageData{Error: "ブリッジへのログインが切れました。ログインし直してから追加してください。"})
 			return
 		}
@@ -294,6 +401,10 @@ func (p *Provider) callback(w http.ResponseWriter, r *http.Request) {
 			p.page(w, http.StatusForbidden, pageData{Error: userMessage(err, "このアカウントは追加できませんでした。")})
 			return
 		}
+		// The session's authentication time does not move: proving the
+		// new account is not proof of the person the session belongs to,
+		// and moving it would let a stolen session link an account and
+		// then unlink the real ones inside the fresh window.
 		http.Redirect(w, r, p.Issuer+"/account?linked=1", http.StatusSeeOther)
 		return
 	}
@@ -308,7 +419,10 @@ func (p *Provider) callback(w http.ResponseWriter, r *http.Request) {
 		}
 		sub, claimID, localpart = res.Sub, res.Identity, res.Localpart
 		if p.Session {
-			p.setSession(w, sub)
+			// A downstream login is the person authenticating upstream,
+			// so the session it issues starts fresh for step-up: account
+			// management right after login needs no re-authentication.
+			p.setSession(w, sub, res.SessionGen)
 		}
 	} else if p.Gate != nil {
 		if err := p.Gate(r.Context(), id, sub); err != nil {

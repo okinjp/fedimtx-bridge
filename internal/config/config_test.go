@@ -169,3 +169,32 @@ func TestOnDead(t *testing.T) {
 		t.Errorf("none without matrix refused: %v", err)
 	}
 }
+
+func TestSessionWindows(t *testing.T) {
+	c, err := load(t, base)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if *c.Session.LinkFreshMinutes != 60 || *c.Session.DestructiveFreshMinutes != 15 {
+		t.Fatalf("session defaults %+v", c.Session)
+	}
+	c, err = load(t, base+"\n[session]\nlink_fresh_minutes = 30\ndestructive_fresh_minutes = 5\n")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if *c.Session.LinkFreshMinutes != 30 || *c.Session.DestructiveFreshMinutes != 5 {
+		t.Fatalf("session windows %+v", c.Session)
+	}
+	// Zero could never be satisfied (re-authentication is followed by
+	// repeating the operation), and past the session's own 30 days the
+	// window means nothing.
+	for name, body := range map[string]string{
+		"zero link":        base + "\n[session]\nlink_fresh_minutes = 0\n",
+		"negative unlink":  base + "\n[session]\ndestructive_fresh_minutes = -1\n",
+		"past session ttl": base + "\n[session]\nlink_fresh_minutes = 999999\n",
+	} {
+		if _, err := load(t, body); err == nil {
+			t.Errorf("%s: accepted", name)
+		}
+	}
+}

@@ -268,7 +268,7 @@ func TestPostgres(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer s.Close()
-	for _, tbl := range []string{"upstream_accounts", "persons", "mastodon_apps", "held_hosts", "audit_log"} {
+	for _, tbl := range []string{"upstream_accounts", "persons", "person_tombstones", "mastodon_apps", "held_hosts", "audit_log"} {
 		if _, err := s.db.Exec(`DELETE FROM ` + tbl); err != nil {
 			t.Fatal(err)
 		}
@@ -387,6 +387,8 @@ func TestMigrateFromV1(t *testing.T) {
 		`ALTER TABLE persons DROP COLUMN matrix_locked`,
 		`ALTER TABLE persons DROP COLUMN matrix_locked_at`,
 		`ALTER TABLE persons DROP COLUMN matrix_logout_at`,
+		`ALTER TABLE persons DROP COLUMN session_gen`,
+		`DROP TABLE person_tombstones`,
 		`UPDATE schema_meta SET version = 1`,
 	} {
 		if _, err := s.db.Exec(q); err != nil {
@@ -527,6 +529,8 @@ func TestMigrateV3DuplicatesRefused(t *testing.T) {
 	for _, q := range []string{
 		`DROP INDEX persons_localpart`,
 		`DROP INDEX upstream_accounts_acct`,
+		`ALTER TABLE persons DROP COLUMN session_gen`,
+		`DROP TABLE person_tombstones`,
 		`CREATE UNIQUE INDEX upstream_accounts_acct ON upstream_accounts(acct)`,
 		`INSERT INTO persons (sub, created_at, state, localpart, primary_host, primary_id)
 			VALUES ('s2', 0, 'active', 'okin=mi.example', 'mi.example', '99')`,
@@ -579,5 +583,70 @@ func TestMigrateV3DuplicatesRefused(t *testing.T) {
 	}
 	if p, _ := s.GetPerson(ctx, "s1"); p == nil || p.Localpart != "okin=mi.example" {
 		t.Errorf("surviving person: %+v", p)
+	}
+}
+
+// Session generations and withdrawal tombstones (spec 5): bumping the
+// generation invalidates issued sessions, withdrawal leaves a
+// tombstone so re-registration starts past the old generation, and
+// tombstones are pruned once they outlast every session they guard.
+func TestSessionGenAndTombstone(t *testing.T) {
+	s := testStore(t)
+	now := time.Date(2027, 1, 10, 0, 0, 0, 0, time.UTC)
+	s.WithClock(func() time.Time { return now })
+	if _, err := s.CreatePerson(ctx, Person{Sub: "s1", Localpart: "a=h"}, acct("h", "1", "a", "t1")); err != nil {
+		t.Fatal(err)
+	}
+	p, _ := s.GetPerson(ctx, "s1")
+	if p.SessionGen != 1 {
+		t.Fatalf("initial generation %d", p.SessionGen)
+	}
+	gen, err := s.BumpSessionGen(ctx, "s1")
+	if err != nil || gen != 2 {
+		t.Fatalf("bump: %d %v", gen, err)
+	}
+	if _, err := s.BumpSessionGen(ctx, "nobody"); !errors.Is(err, ErrNotFound) {
+		t.Errorf("bump unknown: %v", err)
+	}
+	if _, err := s.DeletePerson(ctx, "s1"); err != nil {
+		t.Fatal(err)
+	}
+	var tombGen int64
+	if err := s.db.QueryRow(`SELECT session_gen FROM person_tombstones WHERE sub = 's1'`).Scan(&tombGen); err != nil || tombGen != 2 {
+		t.Fatalf("tombstone: gen=%d err=%v", tombGen, err)
+	}
+	// Re-registering the same sub starts past the tombstone generation,
+	// and the tombstone is consumed.
+	if _, err := s.CreatePerson(ctx, Person{Sub: "s1", Localpart: "a=h"}, acct("h", "1", "a", "t2")); err != nil {
+		t.Fatal(err)
+	}
+	p, _ = s.GetPerson(ctx, "s1")
+	if p.SessionGen != 3 {
+		t.Errorf("generation after re-registration %d, want 3", p.SessionGen)
+	}
+	var n int
+	if err := s.db.QueryRow(`SELECT COUNT(*) FROM person_tombstones WHERE sub = 's1'`).Scan(&n); err != nil || n != 0 {
+		t.Errorf("tombstone rows after re-registration: %d %v", n, err)
+	}
+
+	// Past the retention, the tombstone is pruned opportunistically and
+	// the generation may start over: every session it guarded has
+	// expired by then (30-day session, 90-day tombstone).
+	if _, err := s.DeletePerson(ctx, "s1"); err != nil {
+		t.Fatal(err)
+	}
+	now = now.Add(PersonTombstoneRetention + time.Hour)
+	if _, err := s.CreatePerson(ctx, Person{Sub: "s2", Localpart: "b=h"}, acct("h", "2", "b", "t3")); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.db.QueryRow(`SELECT COUNT(*) FROM person_tombstones`).Scan(&n); err != nil || n != 0 {
+		t.Errorf("expired tombstones not pruned: %d %v", n, err)
+	}
+	if _, err := s.CreatePerson(ctx, Person{Sub: "s1", Localpart: "a=h"}, acct("h", "1", "a", "t4")); err != nil {
+		t.Fatal(err)
+	}
+	p, _ = s.GetPerson(ctx, "s1")
+	if p.SessionGen != 1 {
+		t.Errorf("generation after tombstone expiry %d, want 1", p.SessionGen)
 	}
 }

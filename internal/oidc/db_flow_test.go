@@ -7,6 +7,7 @@ import (
 	"net/url"
 	"strings"
 	"testing"
+	"time"
 
 	"gitlab.com/okin-jp-group/fedimtx-bridge/internal/identity"
 )
@@ -15,19 +16,46 @@ type fakeAuth struct {
 	loginTarget Target
 	linkTarget  Target
 	linked      []string
+	reauths     []string
 	accts       []AccountInfo
 	acts        []string
+	// gen is the person's current session generation; bumping it in a
+	// test invalidates sessions issued under the old value.
+	gen int64
+	// reauthErr, when set, refuses re-authentication (someone else's
+	// account, say).
+	reauthErr error
+}
+
+func (f *fakeAuth) generation() int64 {
+	if f.gen == 0 {
+		return 1
+	}
+	return f.gen
 }
 
 func (f *fakeAuth) Login(_ context.Context, t Target, _ string, id identity.Identity) (AuthResult, error) {
 	f.loginTarget = t
-	return AuthResult{Sub: "person-sub", Identity: id, Localpart: "fixed=localpart"}, nil
+	return AuthResult{Sub: "person-sub", Identity: id, Localpart: "fixed=localpart",
+		SessionGen: f.generation()}, nil
 }
 
 func (f *fakeAuth) Link(_ context.Context, sub string, t Target, _ string, id identity.Identity) error {
 	f.linkTarget = t
 	f.linked = append(f.linked, sub+":"+id.Acct())
 	return nil
+}
+
+func (f *fakeAuth) Reauth(_ context.Context, sub string, _ Target, _ string, id identity.Identity) (int64, error) {
+	f.reauths = append(f.reauths, sub+":"+id.Acct())
+	if f.reauthErr != nil {
+		return 0, f.reauthErr
+	}
+	return f.generation(), nil
+}
+
+func (f *fakeAuth) SessionValid(_ context.Context, sub string, gen int64) (bool, error) {
+	return sub == "person-sub" && gen == f.generation(), nil
 }
 
 func (f *fakeAuth) Accounts(_ context.Context, _ string) ([]AccountInfo, error) { return f.accts, nil }
@@ -206,5 +234,165 @@ func TestCanonicalDifferentFromServer(t *testing.T) {
 		if !strings.Contains(string(ub), want) {
 			t.Errorf("userinfo missing %s: %s", want, ub)
 		}
+	}
+}
+
+// Step-up (spec 5): linking needs the person's own last upstream
+// authentication within 60 minutes, unlinking and withdrawal within
+// 15. The downstream login that issued the session counts, so account
+// management right after login needs no re-authentication. Past the
+// window the operation is refused and re-authentication with a linked
+// account refreshes the session; someone else's account does not.
+func TestStepUpBoundaries(t *testing.T) {
+	e := newEnv(t)
+	fa := &fakeAuth{accts: []AccountInfo{
+		{Host: "mi.example", ID: "9x", Acct: "okin@mi.example", Software: "misskey", Primary: true},
+		{Host: "m.example", ID: "5", Acct: "okin@m.example", Software: "mastodon"},
+	}}
+	e.p.Auth, e.p.Accounts, e.p.Session = fa, fa, true
+	e.login("@okin@mi.example")
+	loginAt := e.now
+
+	post := func(path string, form url.Values) (int, string) {
+		t.Helper()
+		resp, err := e.c.PostForm(e.srv.URL+path, form)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer resp.Body.Close()
+		body, _ := io.ReadAll(resp.Body)
+		return resp.StatusCode, string(body)
+	}
+	unlink := url.Values{"host": {"m.example"}, "id": {"5"}}
+
+	// Exactly 15 minutes after login: unlink still passes.
+	e.now = loginAt.Add(15 * time.Minute)
+	if code, body := post("/account/unlink", unlink); code != 200 ||
+		!strings.Contains(body, "アカウントを外しました") {
+		t.Fatalf("unlink at 15m: %d %s", code, body)
+	}
+	// One second past: unlink and withdraw are refused, primary is not
+	// destructive and still passes.
+	e.now = loginAt.Add(15*time.Minute + time.Second)
+	acts := len(fa.acts)
+	if code, body := post("/account/unlink", unlink); code != 200 ||
+		!strings.Contains(body, "本人確認のやり直し") || len(fa.acts) != acts {
+		t.Fatalf("unlink past 15m: %d acts=%v body=%s", code, fa.acts, body)
+	}
+	if code, body := post("/account/withdraw", url.Values{"confirm": {"yes"}}); code != 200 ||
+		!strings.Contains(body, "本人確認のやり直し") || len(fa.acts) != acts {
+		t.Fatalf("withdraw past 15m: %d acts=%v body=%s", code, fa.acts, body)
+	}
+	if code, _ := post("/account/primary", unlink); code != 200 || len(fa.acts) != acts+1 {
+		t.Fatalf("primary past 15m: %d acts=%v", code, fa.acts)
+	}
+
+	// Linking has the longer window: exactly 60 minutes passes, one
+	// second past is refused before any upstream flow starts.
+	e.now = loginAt.Add(60 * time.Minute)
+	if code, body := post("/account/link", url.Values{"handle": {"@okin@mi.example"}}); code != 200 ||
+		len(fa.linked) != 1 {
+		t.Fatalf("link at 60m: %d linked=%v body=%s", code, fa.linked, body)
+	}
+	e.now = loginAt.Add(60*time.Minute + time.Second)
+	if code, body := post("/account/link", url.Values{"handle": {"@okin@mi.example"}}); code != 200 ||
+		!strings.Contains(body, "本人確認のやり直し") || len(fa.linked) != 1 {
+		t.Fatalf("link past 60m: %d linked=%v body=%s", code, fa.linked, body)
+	}
+
+	// Re-authenticating as someone else does not refresh the session:
+	// unlink stays refused afterwards.
+	fa.reauthErr = &UserError{Msg: "紐づいているアカウントで本人確認してください。"}
+	if code, body := post("/account/reauth", url.Values{"handle": {"@okin@mi.example"}}); code != http.StatusForbidden ||
+		!strings.Contains(body, "紐づいているアカウント") {
+		t.Fatalf("reauth as someone else: %d %s", code, body)
+	}
+	acts = len(fa.acts)
+	if _, body := post("/account/unlink", unlink); !strings.Contains(body, "本人確認のやり直し") ||
+		len(fa.acts) != acts {
+		t.Fatalf("unlink after refused reauth: acts=%v body=%s", fa.acts, body)
+	}
+
+	// Re-authenticating with a linked account refreshes the session:
+	// unlink passes again, and the window runs from the reauth.
+	fa.reauthErr = nil
+	reauthAt := e.now
+	if code, body := post("/account/reauth", url.Values{"handle": {"@okin@mi.example"}}); code != 200 ||
+		!strings.Contains(body, "本人確認をやり直しました") {
+		t.Fatalf("reauth: %d %s", code, body)
+	}
+	if code, body := post("/account/unlink", unlink); code != 200 ||
+		!strings.Contains(body, "アカウントを外しました") {
+		t.Fatalf("unlink after reauth: %d %s", code, body)
+	}
+	e.now = reauthAt.Add(15*time.Minute + time.Second)
+	acts = len(fa.acts)
+	if _, body := post("/account/unlink", unlink); !strings.Contains(body, "本人確認のやり直し") ||
+		len(fa.acts) != acts {
+		t.Fatalf("unlink past reauth window: acts=%v body=%s", fa.acts, body)
+	}
+}
+
+// A generation bump invalidates the session at once, long before its
+// 30 days run out (spec 5): this is what stops a stolen cookie, and
+// what keeps a pre-withdrawal session from reviving after the person
+// re-registers.
+func TestSessionGenerationInvalidates(t *testing.T) {
+	e := newEnv(t)
+	fa := &fakeAuth{accts: []AccountInfo{
+		{Host: "mi.example", ID: "9x", Acct: "okin@mi.example", Software: "misskey", Primary: true},
+	}}
+	e.p.Auth, e.p.Accounts, e.p.Session = fa, fa, true
+	e.login("@okin@mi.example")
+	resp, err := e.c.Get(e.srv.URL + "/account")
+	if err != nil || resp.StatusCode != 200 {
+		t.Fatalf("account before bump: %v %v", resp, err)
+	}
+	resp.Body.Close()
+	// Precondition: the session really is the current generation.
+	if ok, _ := fa.SessionValid(context.Background(), "person-sub", 1); !ok {
+		t.Fatal("precondition: generation 1 not valid")
+	}
+	fa.gen = 2
+	resp, err = e.c.Get(e.srv.URL + "/account")
+	if err != nil || resp.StatusCode != http.StatusForbidden {
+		t.Fatalf("account after bump: %v %v", resp, err)
+	}
+	resp.Body.Close()
+	resp, err = e.c.PostForm(e.srv.URL+"/account/unlink",
+		url.Values{"host": {"mi.example"}, "id": {"9x"}})
+	if err != nil || resp.StatusCode != http.StatusForbidden || len(fa.acts) != 0 {
+		t.Fatalf("unlink after bump: %v %v acts=%v", resp, err, fa.acts)
+	}
+	resp.Body.Close()
+}
+
+// A session issued before step-up existed carries no authentication
+// time: it may still view the account page, but destructive operations
+// always ask for re-authentication.
+func TestSessionWithoutAuthTimeNeedsReauth(t *testing.T) {
+	e := newEnv(t)
+	fa := &fakeAuth{accts: []AccountInfo{
+		{Host: "mi.example", ID: "9x", Acct: "okin@mi.example", Software: "misskey", Primary: true},
+		{Host: "m.example", ID: "5", Acct: "okin@m.example", Software: "mastodon"},
+	}}
+	e.p.Auth, e.p.Accounts, e.p.Session = fa, fa, true
+	v, err := e.p.Flow.Seal(sessionPurpose, session{Sub: "person-sub", Gen: 1}, SessionTTL)
+	if err != nil {
+		t.Fatal(err)
+	}
+	req, _ := http.NewRequest("POST", e.srv.URL+"/account/unlink",
+		strings.NewReader(url.Values{"host": {"m.example"}, "id": {"5"}}.Encode()))
+	req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+	req.AddCookie(&http.Cookie{Name: "fmb-session", Value: v})
+	resp, err := http.DefaultClient.Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer resp.Body.Close()
+	body, _ := io.ReadAll(resp.Body)
+	if resp.StatusCode != 200 || !strings.Contains(string(body), "本人確認のやり直し") ||
+		len(fa.acts) != 0 {
+		t.Fatalf("unlink with auth-less session: %d acts=%v body=%s", resp.StatusCode, fa.acts, body)
 	}
 }

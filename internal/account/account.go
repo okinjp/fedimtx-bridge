@@ -138,7 +138,8 @@ func (s *Service) loginExisting(ctx context.Context, t oidc.Target, method strin
 	if err != nil {
 		return oidc.AuthResult{}, err
 	}
-	return oidc.AuthResult{Sub: person.Sub, Identity: claim, Localpart: person.Localpart}, nil
+	return oidc.AuthResult{Sub: person.Sub, Identity: claim, Localpart: person.Localpart,
+		SessionGen: person.SessionGen}, nil
 }
 
 func (s *Service) loginNew(ctx context.Context, t oidc.Target, method string, id identity.Identity) (oidc.AuthResult, error) {
@@ -192,7 +193,15 @@ func (s *Service) loginNew(ctx context.Context, t oidc.Target, method string, id
 	}
 	_ = s.Store.Audit(ctx, "person_created", sub, id.Acct(), "")
 	_ = s.Store.Audit(ctx, "login", sub, id.Acct(), "")
-	return oidc.AuthResult{Sub: sub, Identity: id, Localpart: localpart}, nil
+	// Read the generation back: after a withdrawal tombstone it is past
+	// the generation sessions were issued under before withdrawal, so
+	// those sessions stay invalid for the re-registered person (spec 5).
+	created, err := s.Store.GetPerson(ctx, sub)
+	if err != nil || created == nil {
+		return oidc.AuthResult{}, errors.New("account: created person not found")
+	}
+	return oidc.AuthResult{Sub: sub, Identity: id, Localpart: localpart,
+		SessionGen: created.SessionGen}, nil
 }
 
 // primaryIdentity is the identity claims are made from: the primary
@@ -212,9 +221,72 @@ func (s *Service) primaryIdentity(ctx context.Context, person store.Person, fres
 	return primary.Profile, nil
 }
 
+// SessionValid says whether a bridge session issued under gen is still
+// the person's current generation (spec 5). The person must still
+// exist: a session for a withdrawn person is invalid at once, and
+// after re-registration the generation has moved past it.
+func (s *Service) SessionValid(ctx context.Context, sub string, gen int64) (bool, error) {
+	person, err := s.Store.GetPerson(ctx, sub)
+	if err != nil {
+		return false, err
+	}
+	return person != nil && gen > 0 && person.SessionGen == gen, nil
+}
+
+// discardToken gives back an upstream token the bridge is not keeping:
+// a refused re-authentication must not leave a live token behind.
+func (s *Service) discardToken(ctx context.Context, t oidc.Target, id identity.Identity) {
+	if id.Token == "" || s.Revoke == nil {
+		return
+	}
+	if err := s.Revoke(ctx, t, id.Token); err != nil {
+		slog.Warn("upstream revoke of discarded token failed", "acct", id.Acct(), "err", err)
+		_ = s.Store.Audit(ctx, "revoke_failed", "", id.Acct(), err.Error())
+	}
+}
+
+// Reauth is the step-up proof for account management (spec 5). The
+// account just proven upstream must already be linked to the person:
+// authenticating as someone else proves nothing about this person, so
+// it is refused and its token given back. On success the stored token
+// rotates like a login (the person did just log in upstream) and the
+// current session generation is returned for the reissued session.
+func (s *Service) Reauth(ctx context.Context, sub string, t oidc.Target, method string, id identity.Identity) (int64, error) {
+	if err := s.Gate.HostAllowed(id.Host); err != nil {
+		s.discardToken(ctx, t, id)
+		return 0, err
+	}
+	person, err := s.Store.GetPerson(ctx, sub)
+	if err != nil {
+		s.discardToken(ctx, t, id)
+		return 0, err
+	}
+	existing, err := s.Store.GetAccount(ctx, id.Host, id.ID, true)
+	if err != nil {
+		s.discardToken(ctx, t, id)
+		return 0, err
+	}
+	if person == nil || existing == nil || existing.PersonSub != sub {
+		s.discardToken(ctx, t, id)
+		_ = s.Store.Audit(ctx, "reauth_refused", sub, id.Acct(), "")
+		return 0, &oidc.UserError{Msg: "紐づいているアカウントで本人確認してください。"}
+	}
+	if _, err := s.Store.RefreshLogin(ctx, s.accountFrom(t, method, id)); err != nil {
+		s.discardToken(ctx, t, id)
+		return 0, err
+	}
+	s.revokeOld(ctx, *existing, id.Token, apiHostOf(t, id.Host))
+	_ = s.Store.Audit(ctx, "reauth", sub, id.Acct(), "")
+	if err := s.RecomputeState(ctx, sub); err != nil {
+		return 0, err
+	}
+	return person.SessionGen, nil
+}
+
 // Link adds an upstream account to a person (spec 5). The caller (the
-// provider) has already proven both the bridge session and the upstream
-// login. Creation gates do not apply to linking; the server policy does.
+// provider) has already proven both the bridge session (fresh enough
+// for linking) and the upstream login. Creation gates do not apply to
+// linking; the server policy does.
 func (s *Service) Link(ctx context.Context, sub string, t oidc.Target, method string, id identity.Identity) error {
 	if err := s.Gate.HostAllowed(id.Host); err != nil {
 		return err

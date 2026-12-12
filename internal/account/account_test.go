@@ -330,3 +330,93 @@ func TestLocalpartCollisionLogin(t *testing.T) {
 		t.Errorf("first localpart moved: %q %v", res1b.Localpart, err)
 	}
 }
+
+// Step-up re-authentication (spec 5) only counts with an account
+// already linked to the person. Someone else's account, or an unknown
+// one, is refused and its token given back; a linked account rotates
+// its stored token like a login.
+func TestReauthRequiresLinkedAccount(t *testing.T) {
+	e := newEnv(t, gate.Config{})
+	res, err := e.svc.Login(ctx, target("mi.example"), "miauth", id("mi.example", "1", "okin", "tok1"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := e.svc.Link(ctx, res.Sub, target("mi2.example"), "miauth", id("mi2.example", "2", "okin", "tok2")); err != nil {
+		t.Fatal(err)
+	}
+	other, err := e.svc.Login(ctx, target("m.example"), "mastodon", id("m.example", "9", "other", "tok9"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if other.Sub == res.Sub {
+		t.Fatal("precondition: other person shares the sub")
+	}
+
+	// A linked account re-authenticates; the old token is revoked and
+	// the new one stored, the generation does not move.
+	gen, err := e.svc.Reauth(ctx, res.Sub, target("mi2.example"), "miauth", id("mi2.example", "2", "okin", "tok2b"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if gen != res.SessionGen {
+		t.Errorf("generation moved on reauth: %d -> %d", res.SessionGen, gen)
+	}
+	a, _ := e.st.GetAccount(ctx, "mi2.example", "2", true)
+	if a.Token != "tok2b" || !strings.Contains(strings.Join(e.revoked, ","), "tok2") {
+		t.Errorf("reauth token rotation: stored=%q revoked=%v", a.Token, e.revoked)
+	}
+
+	// Someone else's account does not re-authenticate this person, and
+	// the token it issued is given back, not kept.
+	if _, err := e.svc.Reauth(ctx, res.Sub, target("m.example"), "mastodon", id("m.example", "9", "other", "tokX")); err == nil {
+		t.Error("reauth with someone else's account accepted")
+	}
+	if !strings.Contains(strings.Join(e.revoked, ","), "tokX") {
+		t.Errorf("refused reauth token not revoked: %v", e.revoked)
+	}
+	// An account the bridge does not know is refused the same way.
+	if _, err := e.svc.Reauth(ctx, res.Sub, target("mi.example"), "miauth", id("mi.example", "77", "new", "tokY")); err == nil {
+		t.Error("reauth with unknown account accepted")
+	}
+	if !strings.Contains(strings.Join(e.revoked, ","), "tokY") {
+		t.Errorf("unknown reauth token not revoked: %v", e.revoked)
+	}
+}
+
+// Withdrawal and re-registration (spec 5): the same first account
+// reproduces the same sub, so the session generation must move or a
+// session issued before withdrawal would revive for the new person.
+func TestWithdrawReregisterSessionGeneration(t *testing.T) {
+	e := newEnv(t, gate.Config{})
+	res, err := e.svc.Login(ctx, target("mi.example"), "miauth", id("mi.example", "1", "okin", "tok1"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if ok, _ := e.svc.SessionValid(ctx, res.Sub, res.SessionGen); !ok {
+		t.Fatal("precondition: fresh session not valid")
+	}
+	if err := e.svc.Withdraw(ctx, res.Sub); err != nil {
+		t.Fatal(err)
+	}
+	if ok, _ := e.svc.SessionValid(ctx, res.Sub, res.SessionGen); ok {
+		t.Error("session still valid after withdrawal")
+	}
+	res2, err := e.svc.Login(ctx, target("mi.example"), "miauth", id("mi.example", "1", "okin", "tok2"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	// Precondition: the sub really did come back, so only the
+	// generation can tell the old session apart.
+	if res2.Sub != res.Sub {
+		t.Fatalf("precondition: sub changed %q -> %q", res.Sub, res2.Sub)
+	}
+	if res2.SessionGen == res.SessionGen {
+		t.Errorf("generation did not move: %d", res2.SessionGen)
+	}
+	if ok, _ := e.svc.SessionValid(ctx, res.Sub, res.SessionGen); ok {
+		t.Error("pre-withdrawal session revived after re-registration")
+	}
+	if ok, _ := e.svc.SessionValid(ctx, res2.Sub, res2.SessionGen); !ok {
+		t.Error("new session not valid")
+	}
+}

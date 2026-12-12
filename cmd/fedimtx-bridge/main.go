@@ -8,6 +8,7 @@
 //	fedimtx-bridge held list | held approve <host>     # held hosts (spec 6)
 //	fedimtx-bridge set-matrix-user @user@host @mxid:server
 //	fedimtx-bridge unlock @user@host                   # undo a bridge lock
+//	fedimtx-bridge revoke-sessions @user@host          # invalidate bridge sessions
 package main
 
 import (
@@ -52,7 +53,7 @@ func main() {
 		err = serve(os.Args[2:], false)
 	case "check":
 		err = serve(os.Args[2:], true)
-	case "whois", "held", "set-matrix-user", "unlock":
+	case "whois", "held", "set-matrix-user", "unlock", "revoke-sessions":
 		err = admin(os.Args[1], os.Args[2:])
 	case "keygen":
 		err = writeNew(os.Args[2:], "keygen", keys.Generate)
@@ -74,7 +75,7 @@ func main() {
 }
 
 func usage() {
-	fmt.Fprintln(os.Stderr, "usage: fedimtx-bridge serve|check|keygen|secretgen|whois|held|set-matrix-user|unlock [flags]")
+	fmt.Fprintln(os.Stderr, "usage: fedimtx-bridge serve|check|keygen|secretgen|whois|held|set-matrix-user|unlock|revoke-sessions [flags]")
 	os.Exit(2)
 }
 
@@ -228,6 +229,10 @@ func serve(args []string, checkOnly bool) error {
 		Claims:    identity.Options{Birthdate: cfg.Claims.Birthdate, Locale: cfg.Claims.Locale},
 		Stateless: cfg.Server.Mode == config.ModeStateless,
 		Session:   cfg.Server.Mode != config.ModeStateless,
+		// Step-up windows (spec 5). Config validation has filled the
+		// defaults and bounds, so these are always positive here.
+		LinkFresh:        time.Duration(*cfg.Session.LinkFreshMinutes) * time.Minute,
+		DestructiveFresh: time.Duration(*cfg.Session.DestructiveFreshMinutes) * time.Minute,
 	}
 	gc := gate.Config{
 		Allowlist:     cfg.Servers.Mode == "allowlist",

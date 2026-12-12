@@ -107,7 +107,13 @@ func open(ctx context.Context, db *sql.DB, d Dialect, key []byte) (*Store, error
 }
 
 // schemaVersion is bumped when a migration is added below.
-const schemaVersion = 3
+const schemaVersion = 4
+
+// PersonTombstoneRetention is how long a withdrawal tombstone is kept
+// (spec 5). It must outlast the 30-day bridge session, so a session
+// issued before withdrawal can never match a re-registered person;
+// 90 days leaves margin for clock differences between nodes.
+const PersonTombstoneRetention = 90 * 24 * time.Hour
 
 var migrations = []string{`
 CREATE TABLE IF NOT EXISTS persons (
@@ -175,6 +181,13 @@ ALTER TABLE persons ADD COLUMN matrix_logout_at INTEGER NOT NULL DEFAULT 0;
 DROP INDEX IF EXISTS upstream_accounts_acct;
 CREATE UNIQUE INDEX upstream_accounts_acct ON upstream_accounts(lower(acct));
 CREATE UNIQUE INDEX persons_localpart ON persons(localpart);
+`, `
+ALTER TABLE persons ADD COLUMN session_gen INTEGER NOT NULL DEFAULT 1;
+CREATE TABLE IF NOT EXISTS person_tombstones (
+	sub TEXT PRIMARY KEY,
+	session_gen INTEGER NOT NULL,
+	withdrawn_at INTEGER NOT NULL
+);
 `}
 
 // migrate applies any missing migrations. It is deliberately simple: a
@@ -360,6 +373,11 @@ type Person struct {
 	// MatrixLocked says the bridge locked the Matrix account (spec 9)
 	// and has not unlocked it since. Only the bridge's own lock is
 	// recorded, so revival never undoes a lock an admin set by hand.
+	// SessionGen is the person's session generation (spec 5). Bridge
+	// sessions carry the generation they were issued under; bumping it
+	// (withdrawal and re-registration, or the admin CLI after a theft)
+	// invalidates every session issued before.
+	SessionGen     int64
 	MatrixLocked   bool
 	MatrixLockedAt time.Time
 	// MatrixLogoutAt is when the bridge last logged out every device
@@ -463,14 +481,14 @@ func (s *Store) AccountByAcct(ctx context.Context, acct string) (*Account, error
 }
 
 const personCols = `sub, created_at, state, localpart, primary_host, primary_id,
-	matrix_user_id, matrix_locked, matrix_locked_at, matrix_logout_at`
+	matrix_user_id, matrix_locked, matrix_locked_at, matrix_logout_at, session_gen`
 
 func scanPerson(sc interface{ Scan(...any) error }) (*Person, error) {
 	var p Person
 	var created, lockedAt, logoutAt int64
 	var locked int
 	err := sc.Scan(&p.Sub, &created, &p.State, &p.Localpart, &p.PrimaryHost, &p.PrimaryID,
-		&p.MatrixUserID, &locked, &lockedAt, &logoutAt)
+		&p.MatrixUserID, &locked, &lockedAt, &logoutAt, &p.SessionGen)
 	if err != nil {
 		return nil, err
 	}
@@ -653,6 +671,23 @@ func (s *Store) createPersonOnce(ctx context.Context, p Person, a Account) (loca
 	if err := s.checkLinkable(ctx, tx, p.Sub, a); err != nil {
 		return "", false, err
 	}
+	// Session generation (spec 5): a person re-registering after
+	// withdrawal with the same first account gets the same sub back,
+	// so the generation must move past the tombstone's or a session
+	// issued before withdrawal would revive. Expired tombstones are
+	// pruned here; by then every session they guarded has expired too.
+	if err := s.prunePersonTombstones(ctx, tx); err != nil {
+		return "", false, err
+	}
+	gen := int64(1)
+	var tombGen int64
+	err = tx.QueryRowContext(ctx, s.q(`SELECT session_gen FROM person_tombstones WHERE sub = ?`),
+		p.Sub).Scan(&tombGen)
+	if err == nil {
+		gen = tombGen + 1
+	} else if err != sql.ErrNoRows {
+		return "", false, err
+	}
 	localpart = p.Localpart
 	for n := 2; ; n++ {
 		var taken int
@@ -666,8 +701,8 @@ func (s *Store) createPersonOnce(ctx context.Context, p Person, a Account) (loca
 		}
 		localpart = fmt.Sprintf("%s-%d", p.Localpart, n)
 	}
-	if _, err := tx.ExecContext(ctx, s.q(`INSERT INTO persons (sub, created_at, state, localpart, primary_host, primary_id)
-		VALUES (?, ?, 'active', ?, ?, ?)`), p.Sub, unix(s.now()), localpart, a.Host, a.ID); err != nil {
+	if _, err := tx.ExecContext(ctx, s.q(`INSERT INTO persons (sub, created_at, state, localpart, primary_host, primary_id, session_gen)
+		VALUES (?, ?, 'active', ?, ?, ?, ?)`), p.Sub, unix(s.now()), localpart, a.Host, a.ID, gen); err != nil {
 		// Retry only when the candidate really was taken under us;
 		// any other failure (a sub clash, say) is the caller's error.
 		tx.Rollback()
@@ -683,10 +718,47 @@ func (s *Store) createPersonOnce(ctx context.Context, p Person, a Account) (loca
 	if err := s.insertAccount(ctx, tx, a); err != nil {
 		return "", false, err
 	}
+	// The tombstone has done its work: the new person's generation is
+	// already past it, and the next withdrawal writes a fresh one.
+	if _, err := tx.ExecContext(ctx, s.q(`DELETE FROM person_tombstones WHERE sub = ?`), p.Sub); err != nil {
+		return "", false, err
+	}
 	if err := tx.Commit(); err != nil {
 		return "", false, err
 	}
 	return localpart, false, nil
+}
+
+// prunePersonTombstones drops tombstones past their retention. Called
+// opportunistically inside write transactions; there is no sweeper.
+func (s *Store) prunePersonTombstones(ctx context.Context, tx *sql.Tx) error {
+	_, err := tx.ExecContext(ctx, s.q(`DELETE FROM person_tombstones WHERE withdrawn_at <= ?`),
+		unix(s.now().Add(-PersonTombstoneRetention)))
+	return err
+}
+
+// BumpSessionGen advances a person's session generation, invalidating
+// every bridge session issued so far (spec 5). The admin CLI uses it
+// when a session may have been stolen; the person logs in again
+// downstream to get a fresh one. Returns the new generation.
+func (s *Store) BumpSessionGen(ctx context.Context, sub string) (int64, error) {
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return 0, err
+	}
+	defer tx.Rollback()
+	res, err := tx.ExecContext(ctx, s.q(`UPDATE persons SET session_gen = session_gen + 1 WHERE sub = ?`), sub)
+	if err != nil {
+		return 0, err
+	}
+	if n, _ := res.RowsAffected(); n == 0 {
+		return 0, ErrNotFound
+	}
+	var gen int64
+	if err := tx.QueryRowContext(ctx, s.q(`SELECT session_gen FROM persons WHERE sub = ?`), sub).Scan(&gen); err != nil {
+		return 0, err
+	}
+	return gen, tx.Commit()
 }
 
 // LinkAccount adds an account to an existing person (spec 5), or refreshes
@@ -853,22 +925,38 @@ func (s *Store) SetPersonState(ctx context.Context, sub, state string) error {
 }
 
 // DeletePerson removes a person and all accounts (withdrawal, spec 5),
-// returning the accounts with tokens so the caller can revoke them.
+// returning the accounts with tokens so the caller can revoke them. A
+// tombstone with the person's session generation stays behind for
+// PersonTombstoneRetention: re-registering with the same first account
+// reproduces the same sub, and without the tombstone a bridge session
+// issued before withdrawal would match the new person again.
 func (s *Store) DeletePerson(ctx context.Context, sub string) ([]Account, error) {
 	accts, err := s.PersonAccounts(ctx, sub, true)
 	if err != nil {
 		return nil, err
 	}
-	if len(accts) == 0 {
-		if p, err := s.GetPerson(ctx, sub); err != nil || p == nil {
-			return nil, ErrNotFound
-		}
+	person, err := s.GetPerson(ctx, sub)
+	if err != nil {
+		return nil, err
+	}
+	if person == nil {
+		return nil, ErrNotFound
 	}
 	tx, err := s.db.BeginTx(ctx, nil)
 	if err != nil {
 		return nil, err
 	}
 	defer tx.Rollback()
+	if err := s.prunePersonTombstones(ctx, tx); err != nil {
+		return nil, err
+	}
+	if _, err := tx.ExecContext(ctx, s.q(`DELETE FROM person_tombstones WHERE sub = ?`), sub); err != nil {
+		return nil, err
+	}
+	if _, err := tx.ExecContext(ctx, s.q(`INSERT INTO person_tombstones (sub, session_gen, withdrawn_at)
+		VALUES (?, ?, ?)`), sub, person.SessionGen, unix(s.now())); err != nil {
+		return nil, err
+	}
 	if _, err := tx.ExecContext(ctx, s.q(`DELETE FROM upstream_accounts WHERE person_sub = ?`), sub); err != nil {
 		return nil, err
 	}

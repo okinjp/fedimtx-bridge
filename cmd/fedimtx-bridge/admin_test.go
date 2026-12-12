@@ -141,3 +141,30 @@ func TestAdminHeldAndSetMatrixUser(t *testing.T) {
 		t.Error("bad Matrix user ID accepted")
 	}
 }
+
+// revoke-sessions bumps the generation so every issued bridge session
+// stops working at once (spec 5); whois shows the generation.
+func TestAdminRevokeSessions(t *testing.T) {
+	cfg := seedAdmin(t)
+	out, err := capture(t, func() error {
+		return admin("whois", []string{"-config", cfg, "@okin@mi.example"})
+	})
+	if err != nil || !strings.Contains(out, "session generation: 1") {
+		t.Fatalf("whois generation %q %v", out, err)
+	}
+	out, err = capture(t, func() error {
+		return admin("revoke-sessions", []string{"-config", cfg, "@okin@mi.example"})
+	})
+	if err != nil || !strings.Contains(out, "generation 2") {
+		t.Fatalf("revoke-sessions %q %v", out, err)
+	}
+	out, err = capture(t, func() error {
+		return admin("whois", []string{"-config", cfg, "@okin@mi.example"})
+	})
+	if err != nil || !strings.Contains(out, "session generation: 2") {
+		t.Fatalf("whois after revoke %q %v", out, err)
+	}
+	if err := admin("revoke-sessions", []string{"-config", cfg, "@nobody@mi.example"}); err == nil {
+		t.Error("revoke-sessions for unknown acct accepted")
+	}
+}
