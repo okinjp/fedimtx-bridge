@@ -27,6 +27,7 @@ import (
 	"time"
 
 	"gitlab.com/okin-jp-group/fedimtx-bridge/internal/account"
+	"gitlab.com/okin-jp-group/fedimtx-bridge/internal/budget"
 	"gitlab.com/okin-jp-group/fedimtx-bridge/internal/config"
 	"gitlab.com/okin-jp-group/fedimtx-bridge/internal/gate"
 	"gitlab.com/okin-jp-group/fedimtx-bridge/internal/identity"
@@ -250,7 +251,15 @@ func serve(args []string, checkOnly bool) error {
 		gc.PerHostPerDay, gc.GlobalPerHour = 0, 0
 	}
 	g := gate.New(gc)
+	// One upstream budget for the whole login path (spec 6): the
+	// resolver (WebFinger and probe cache misses), Mastodon app
+	// registration and the callback's upstream confirmation share it.
+	// Cached work takes no slot. Per node, like the caches.
+	upstreamBudget := budget.New(*cfg.Upstream.MaxConcurrent, *cfg.Upstream.MaxConcurrentPerHost)
+	p.Budget = upstreamBudget
 	rs := resolve.New(uphttp.UserAgent, g.HostAllowed, cfg.Servers.AllowPrivateHosts)
+	rs.Budget = upstreamBudget
+	rs.WebFingerTTL = time.Duration(*cfg.Upstream.WebFingerCacheMinutes) * time.Minute
 	p.Resolver = rs
 	// Stateless cannot tell a new person from a returning one: it applies
 	// the server policy, bots and account age, not the creation rate limits
@@ -291,7 +300,7 @@ func serve(args []string, checkOnly bool) error {
 	p.Upstreams = map[string]oidc.Upstream{
 		"miauth":         &misskey.MiAuth{HTTP: hc, AppName: cfg.Server.Name},
 		"misskey-oauth2": &misskey.OAuth2{HTTP: hc, ClientID: clientID},
-		"mastodon":       &mastodon.Mastodon{HTTP: hc, Apps: appStore, AppName: cfg.Server.Name, Website: cfg.Server.Issuer},
+		"mastodon":       &mastodon.Mastodon{HTTP: hc, Apps: appStore, AppName: cfg.Server.Name, Website: cfg.Server.Issuer, Budget: upstreamBudget},
 	}
 	var svc *account.Service
 	if st != nil {
@@ -320,7 +329,7 @@ func serve(args []string, checkOnly bool) error {
 		}
 		p.Auth, p.Accounts = svc, svc
 	}
-	p.Canonical = (&resolve.Canonical{HTTP: hc, Prober: rs.Prober}).Host
+	p.Canonical = (&resolve.Canonical{HTTP: hc, Prober: rs.Prober, Lookup: rs.LookupAccountHostUnderBudget}).Host
 	mux := http.NewServeMux()
 	p.Register(mux)
 	mux.Handle("GET /client", misskey.ClientPage(clientID, cfg.Server.Issuer+"/callback/misskey-oauth2", cfg.Server.Name))

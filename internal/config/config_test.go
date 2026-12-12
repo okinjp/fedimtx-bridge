@@ -215,3 +215,33 @@ func TestUnlinkCooldownConfig(t *testing.T) {
 		t.Error("negative cooldown accepted")
 	}
 }
+
+func TestUpstreamBudgetConfig(t *testing.T) {
+	c, err := load(t, base)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if *c.Upstream.MaxConcurrent != 32 || *c.Upstream.MaxConcurrentPerHost != 8 ||
+		*c.Upstream.WebFingerCacheMinutes != 5 {
+		t.Fatalf("upstream defaults %+v", c.Upstream)
+	}
+	c, err = load(t, base+"\n[upstream]\nmax_concurrent = 0\nmax_concurrent_per_host = 4\nwebfinger_cache_minutes = 10\n")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if *c.Upstream.MaxConcurrent != 0 || *c.Upstream.MaxConcurrentPerHost != 4 ||
+		*c.Upstream.WebFingerCacheMinutes != 10 {
+		t.Fatalf("upstream settings %+v", c.Upstream)
+	}
+	for name, body := range map[string]string{
+		"per host over global": base + "\n[upstream]\nmax_concurrent = 4\nmax_concurrent_per_host = 8\n",
+		"negative global":      base + "\n[upstream]\nmax_concurrent = -1\n",
+		"negative per host":    base + "\n[upstream]\nmax_concurrent_per_host = -1\n",
+		"webfinger zero":       base + "\n[upstream]\nwebfinger_cache_minutes = 0\n",
+		"webfinger too long":   base + "\n[upstream]\nwebfinger_cache_minutes = 61\n",
+	} {
+		if _, err := load(t, body); err == nil {
+			t.Errorf("%s: accepted", name)
+		}
+	}
+}

@@ -1,10 +1,13 @@
 package oidc
 
 import (
+	"errors"
 	"html/template"
 	"log/slog"
 	"net/http"
 	"strings"
+
+	"gitlab.com/okin-jp-group/fedimtx-bridge/internal/budget"
 )
 
 // The /account page (DB modes): list linked accounts, link another one
@@ -114,6 +117,9 @@ func (p *Provider) accountPage(w http.ResponseWriter, r *http.Request) {
 func (p *Provider) startUpstream(w http.ResponseWriter, r *http.Request, sub, input string, f *flow) bool {
 	t, err := p.Resolver.Resolve(r.Context(), input)
 	if err != nil {
+		if errors.Is(err, budget.ErrBusy) {
+			w.Header().Set("Retry-After", "5")
+		}
 		p.renderAccount(w, r, sub, "", userMessage(err, "このサーバーにはログインできません。"))
 		return false
 	}
@@ -125,6 +131,9 @@ func (p *Provider) startUpstream(w http.ResponseWriter, r *http.Request, sub, in
 	dest, state, err := up.Start(r.Context(), t, p.callbackURL(t.Method))
 	if err != nil {
 		slog.Warn("account flow start failed", "host", t.Host, "method", t.Method, "err", err)
+		if errors.Is(err, budget.ErrBusy) {
+			w.Header().Set("Retry-After", "5")
+		}
 		p.renderAccount(w, r, sub, "", userMessage(err, "サーバーに接続できませんでした。"))
 		return false
 	}

@@ -9,6 +9,7 @@ import (
 	"net/http"
 	"time"
 
+	"gitlab.com/okin-jp-group/fedimtx-bridge/internal/budget"
 	"gitlab.com/okin-jp-group/fedimtx-bridge/internal/identity"
 	"gitlab.com/okin-jp-group/fedimtx-bridge/internal/keys"
 	"gitlab.com/okin-jp-group/fedimtx-bridge/internal/seal"
@@ -189,7 +190,14 @@ type Provider struct {
 	// Zero keeps the defaults (60 and 15 minutes).
 	LinkFresh        time.Duration
 	DestructiveFresh time.Duration
-	Now              func() time.Time
+	// Budget caps concurrent upstream work (spec 6); nil is unlimited.
+	// The callback takes one slot for the whole upstream confirmation
+	// (Finish, the stateless revoke and the canonical-host check), so
+	// a callback with a made-up code cannot send unbounded token
+	// exchanges upstream. The resolver and the Mastodon app
+	// registration take their own slots only on cache misses.
+	Budget *budget.Limiter
+	Now    func() time.Time
 	// Insecure drops the Secure flag and __Host- prefix on the cookie. Tests only.
 	Insecure bool
 }

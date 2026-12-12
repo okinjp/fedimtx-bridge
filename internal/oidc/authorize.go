@@ -3,6 +3,7 @@ package oidc
 import (
 	"encoding/base64"
 	"errors"
+	"gitlab.com/okin-jp-group/fedimtx-bridge/internal/budget"
 	"gitlab.com/okin-jp-group/fedimtx-bridge/internal/identity"
 	"html/template"
 	"log/slog"
@@ -161,6 +162,9 @@ func (p *Provider) login(w http.ResponseWriter, r *http.Request) {
 	}
 	t, err := p.Resolver.Resolve(r.Context(), input)
 	if err != nil {
+		if errors.Is(err, budget.ErrBusy) {
+			w.Header().Set("Retry-After", "5")
+		}
 		p.page(w, http.StatusOK, pageData{Form: true, Handle: input, Error: userMessage(err, "このサーバーにはログインできません。")})
 		return
 	}
@@ -172,8 +176,16 @@ func (p *Provider) login(w http.ResponseWriter, r *http.Request) {
 	dest, state, err := up.Start(r.Context(), t, p.callbackURL(t.Method))
 	if err != nil {
 		slog.Warn("upstream start failed", "host", t.Host, "method", t.Method, "err", err)
-		if inv, ok := p.Resolver.(Invalidator); ok && userMessage(err, "") == "" {
+		// A budget refusal sent nothing upstream, so the detection is
+		// not stale: never invalidate for it (that would force a
+		// re-probe and make the flood worse). User-facing errors
+		// (including registration backoff) likewise do not invalidate.
+		if inv, ok := p.Resolver.(Invalidator); ok &&
+			!errors.Is(err, budget.ErrBusy) && userMessage(err, "") == "" {
 			inv.Invalidate(r.Context(), t.Host, "start: "+err.Error())
+		}
+		if errors.Is(err, budget.ErrBusy) {
+			w.Header().Set("Retry-After", "5")
 		}
 		p.page(w, http.StatusOK, pageData{Form: true, Handle: input, Error: userMessage(err, "サーバーに接続できませんでした。")})
 		return
@@ -303,6 +315,19 @@ func (p *Provider) callback(w http.ResponseWriter, r *http.Request) {
 		p.page(w, http.StatusBadRequest, pageData{Error: "ログインの有効期限が切れたか、別のタブで始めたログインです。ログインし直してください。"})
 		return
 	}
+	// One budget slot for the whole upstream confirmation (Finish, the
+	// stateless revoke and the canonical-host check, spec 6). The
+	// callback is reachable with a made-up code, so without this it
+	// would send unbounded token exchanges upstream. On refusal the
+	// flow cookie is kept and nothing upstream was consumed, so
+	// reloading this page retries the same login.
+	release, err := p.Budget.Acquire(f.Target.APIHostOrHost())
+	if err != nil {
+		w.Header().Set("Retry-After", "5")
+		p.page(w, http.StatusServiceUnavailable, pageData{Busy: true, Error: busyMessage})
+		return
+	}
+	defer release()
 	p.clearFlow(w) // single use, whatever happens next
 	id, err := p.Upstreams[method].Finish(r.Context(), r, *f.Target, p.callbackURL(method), f.Up)
 	// Give the upstream token back first, whatever Finish said (spec 3).
@@ -352,6 +377,10 @@ func (p *Provider) callback(w http.ResponseWriter, r *http.Request) {
 			f.Target.APIHost = strings.ToLower(server)
 		}
 	}
+	// Upstream confirmation is done. What follows (account linking,
+	// gates, old-token revokes for a proven account) is either local or
+	// needs a proven account or a fresh session, so it takes no slot.
+	release()
 	if f.ReauthSub != "" {
 		// Step-up re-authentication (spec 5): the session must still be
 		// the same person, and the account just proven must already be
@@ -511,7 +540,15 @@ func has(list []string, s string) bool {
 	return false
 }
 
+// busyMessage is shown when the upstream budget is full (spec 6): the
+// request was refused at once without queueing and nothing was sent
+// upstream, so retrying shortly is the whole remedy.
+const busyMessage = "いま混み合っています。少し時間をおいて、もう一度お試しください。"
+
 func userMessage(err error, fallback string) string {
+	if errors.Is(err, budget.ErrBusy) {
+		return busyMessage
+	}
 	var ue *UserError
 	if errors.As(err, &ue) {
 		return ue.Msg
@@ -541,6 +578,7 @@ type pageData struct {
 	Handle string
 	Error  string
 	DB     bool // DB mode: mention the periodic liveness check (spec 8)
+	Busy   bool // budget refusal on the callback: reloading retries
 }
 
 func (p *Provider) page(w http.ResponseWriter, status int, d pageData) {
@@ -568,6 +606,7 @@ small{color:#555}
 <input id="handle" name="handle" value="{{.Handle}}" autocomplete="username" autofocus required>
 <button type="submit">続ける</button>
 </form>
+{{else if .Busy}}<p>少し待って、このページを再読み込みしてください。ログインはまだ完了していません。</p>
 {{else}}<p>ログインを始めたアプリに戻って、もう一度やり直してください。</p>{{end}}
 <p><small>Misskey と Mastodon に対応しています。お使いのサーバーでログインを確認したあと、このページに戻ります。</small></p>
 {{if .DB}}<p><small>ログイン後、アカウントが存在し続けているか定期的に確認します。そのためにサーバーとの連携を保持します。</small></p>{{end}}

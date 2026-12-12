@@ -14,6 +14,7 @@ import (
 	"sync"
 	"time"
 
+	"gitlab.com/okin-jp-group/fedimtx-bridge/internal/budget"
 	"gitlab.com/okin-jp-group/fedimtx-bridge/internal/identity"
 	"gitlab.com/okin-jp-group/fedimtx-bridge/internal/oidc"
 	"gitlab.com/okin-jp-group/fedimtx-bridge/internal/upstream/uphttp"
@@ -66,24 +67,168 @@ func (s *MemoryAppStore) Delete(_ context.Context, h string) error {
 // older servers do not know it, so read:accounts is the fallback.
 var Scopes = []string{"profile", "read:accounts"}
 
+// Registration failure backoff (spec 6): a host whose app registration
+// fails is not retried at once. The wait doubles per consecutive
+// failure, from regBackoffBase to regBackoffMax, and a success clears
+// it. Without this, every unauthenticated login attempt to such a host
+// would send another registration POST upstream.
+const (
+	regBackoffBase = time.Minute
+	regBackoffMax  = 30 * time.Minute
+	// maxRegFailures bounds the failure map; hosts are input-controlled.
+	maxRegFailures = 4096
+)
+
+type regFailure struct {
+	count int
+	until time.Time
+}
+
 // Mastodon implements oidc.Upstream.
 type Mastodon struct {
 	HTTP    *http.Client
 	Apps    AppStore
 	AppName string
 	Website string
-	mu      sync.Mutex // serializes registration
+	// Budget caps concurrent upstream work (spec 6); nil is unlimited.
+	// A slot is taken only while registering an app that is not cached
+	// yet; a cached app takes none.
+	Budget *budget.Limiter
+	// Now is the clock for the failure backoff; nil means time.Now.
+	Now func() time.Time
+
+	regLocks keyedMutex // serializes registration per host
+	failMu   sync.Mutex
+	failures map[string]regFailure
 }
+
+func (m *Mastodon) now() time.Time {
+	if m.Now != nil {
+		return m.Now()
+	}
+	return time.Now()
+}
+
+// keyedMutex serializes work per key without blocking other keys: one
+// slow host's registration must not queue every other host behind it.
+type keyedMutex struct {
+	mu    sync.Mutex
+	locks map[string]*keyedLock
+}
+
+type keyedLock struct {
+	mu   sync.Mutex
+	refs int
+}
+
+func (k *keyedMutex) lock(key string) func() {
+	k.mu.Lock()
+	if k.locks == nil {
+		k.locks = map[string]*keyedLock{}
+	}
+	l, ok := k.locks[key]
+	if !ok {
+		l = &keyedLock{}
+		k.locks[key] = l
+	}
+	l.refs++
+	k.mu.Unlock()
+
+	l.mu.Lock()
+	return func() {
+		l.mu.Unlock()
+		k.mu.Lock()
+		l.refs--
+		if l.refs == 0 {
+			delete(k.locks, key)
+		}
+		k.mu.Unlock()
+	}
+}
+
+// backoffUntil reports whether registration for key is in its failure
+// backoff, and until when.
+func (m *Mastodon) backoffUntil(key string) (time.Time, bool) {
+	m.failMu.Lock()
+	defer m.failMu.Unlock()
+	f, ok := m.failures[key]
+	return f.until, ok && m.now().Before(f.until)
+}
+
+func (m *Mastodon) recordFailure(key string) {
+	now := m.now()
+	m.failMu.Lock()
+	defer m.failMu.Unlock()
+	if m.failures == nil {
+		m.failures = map[string]regFailure{}
+	}
+	if _, ok := m.failures[key]; !ok && len(m.failures) >= maxRegFailures {
+		for k, v := range m.failures {
+			if !now.Before(v.until) {
+				delete(m.failures, k)
+			}
+		}
+		if len(m.failures) >= maxRegFailures {
+			oldest, first := "", true
+			for k, v := range m.failures {
+				if first || v.until.Before(m.failures[oldest].until) {
+					oldest, first = k, false
+				}
+			}
+			delete(m.failures, oldest)
+		}
+	}
+	f := m.failures[key]
+	f.count++
+	wait := regBackoffBase << (f.count - 1)
+	if wait > regBackoffMax || wait <= 0 {
+		wait = regBackoffMax
+	}
+	f.until = now.Add(wait)
+	m.failures[key] = f
+}
+
+func (m *Mastodon) clearFailure(key string) {
+	m.failMu.Lock()
+	delete(m.failures, key)
+	m.failMu.Unlock()
+}
+
+var errRegBackoff = &oidc.UserError{Msg: "サーバーへの登録に失敗しました。少し時間をおいて、もう一度お試しください。"}
 
 func (m *Mastodon) app(ctx context.Context, t oidc.Target, callback string) (*App, error) {
 	if a, err := m.Apps.Get(ctx, t.API()); err != nil || a != nil {
 		return a, err
 	}
-	m.mu.Lock()
-	defer m.mu.Unlock()
+	if _, inBackoff := m.backoffUntil(t.API()); inBackoff {
+		// No upstream call and no budget slot while backing off. The
+		// user-facing error also keeps the caller from invalidating the
+		// probe record, which would force a re-probe per attempt.
+		return nil, errRegBackoff
+	}
+	release, err := m.Budget.Acquire(t.APIHostOrHost())
+	if err != nil {
+		return nil, err // nothing was sent; not a registration failure
+	}
+	defer release()
+	unlock := m.regLocks.lock(t.API())
+	defer unlock()
 	if a, err := m.Apps.Get(ctx, t.API()); err != nil || a != nil {
 		return a, err
 	}
+	if _, inBackoff := m.backoffUntil(t.API()); inBackoff {
+		return nil, errRegBackoff // a concurrent attempt just failed
+	}
+	a, err := m.register(ctx, t, callback)
+	if err != nil {
+		m.recordFailure(t.API())
+		return nil, err
+	}
+	m.clearFailure(t.API())
+	return a, nil
+}
+
+func (m *Mastodon) register(ctx context.Context, t oidc.Target, callback string) (*App, error) {
 	var last error
 	for _, sc := range Scopes {
 		var a App
@@ -102,7 +247,10 @@ func (m *Mastodon) app(ctx context.Context, t oidc.Target, callback string) (*Ap
 			return nil, errors.New("mastodon: app registration without credentials")
 		}
 		a.Scope = sc
-		return &a, m.Apps.Put(ctx, t.API(), &a)
+		if err := m.Apps.Put(ctx, t.API(), &a); err != nil {
+			return nil, err
+		}
+		return &a, nil
 	}
 	return nil, last
 }

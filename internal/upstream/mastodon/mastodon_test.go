@@ -6,8 +6,11 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"net/url"
+	"sync"
 	"testing"
+	"time"
 
+	"gitlab.com/okin-jp-group/fedimtx-bridge/internal/budget"
 	"gitlab.com/okin-jp-group/fedimtx-bridge/internal/netguard"
 	"gitlab.com/okin-jp-group/fedimtx-bridge/internal/oidc"
 )
@@ -21,9 +24,11 @@ const account = `{"id":"110","username":"okin","acct":"okin","display_name":"お
 
 type fake struct {
 	*httptest.Server
+	mu         sync.Mutex
 	oldServer  bool
 	registered []string
 	forgetApp  bool
+	failApps   bool
 	revoked    int
 }
 
@@ -34,7 +39,14 @@ func newFake(t *testing.T, old bool) (*fake, *http.Client, oidc.Target) {
 		switch r.URL.Path {
 		case "/api/v1/apps":
 			sc := r.PostForm.Get("scopes")
+			f.mu.Lock()
 			f.registered = append(f.registered, sc)
+			f.mu.Unlock()
+			if f.failApps {
+				w.WriteHeader(500)
+				w.Write([]byte(`{"error":"boom"}`))
+				return
+			}
 			if f.oldServer && sc == "profile" {
 				w.WriteHeader(422)
 				w.Write([]byte(`{"error":"Validation failed: Scopes are invalid"}`))
@@ -144,6 +156,130 @@ func TestInvalidClientReregisters(t *testing.T) {
 	}
 	if len(f.registered) != 2 {
 		t.Fatalf("registered %v", f.registered)
+	}
+}
+
+// A failed registration is not retried during its backoff, the wait
+// doubles per consecutive failure, and a success clears it.
+func TestRegistrationFailureBackoff(t *testing.T) {
+	f, c, tg := newFake(t, false)
+	now := time.Date(2026, 12, 12, 12, 0, 0, 0, time.UTC)
+	m := &Mastodon{HTTP: c, Apps: &MemoryAppStore{}, AppName: "x", Website: "https://x.example",
+		Now: func() time.Time { return now }}
+	cb := "https://bridge.example/callback/mastodon"
+	f.failApps = true
+
+	if _, _, err := m.Start(context.Background(), tg, cb); err == nil {
+		t.Fatal("first registration should fail")
+	}
+	if len(f.registered) != 1 {
+		t.Fatalf("registered %v", f.registered)
+	}
+	// Inside the first backoff (1 minute): no new POST, user-facing error.
+	now = now.Add(59 * time.Second)
+	_, _, err := m.Start(context.Background(), tg, cb)
+	var ue *oidc.UserError
+	if !errors.As(err, &ue) {
+		t.Fatalf("backoff error should be user-facing, got %v", err)
+	}
+	if len(f.registered) != 1 {
+		t.Fatalf("registration retried during backoff: %v", f.registered)
+	}
+	// After it: one retry, which fails and doubles the wait to 2 minutes.
+	now = now.Add(2 * time.Second)
+	if _, _, err := m.Start(context.Background(), tg, cb); err == nil {
+		t.Fatal("second registration should fail")
+	}
+	if len(f.registered) != 2 {
+		t.Fatalf("registered %v", f.registered)
+	}
+	now = now.Add(61 * time.Second)
+	if _, _, err := m.Start(context.Background(), tg, cb); err == nil {
+		t.Fatal("still in the doubled backoff")
+	}
+	if len(f.registered) != 2 {
+		t.Fatalf("registration retried during doubled backoff: %v", f.registered)
+	}
+	// Past the doubled wait the host has recovered: registration works
+	// and the failure record is cleared.
+	now = now.Add(61 * time.Second)
+	f.failApps = false
+	if _, _, err := m.Start(context.Background(), tg, cb); err != nil {
+		t.Fatal(err)
+	}
+	if len(f.registered) != 3 {
+		t.Fatalf("registered %v", f.registered)
+	}
+}
+
+// Registration takes a budget slot; a refusal sends nothing and is not
+// recorded as a failure. A cached app takes no slot.
+func TestRegistrationBudget(t *testing.T) {
+	f, c, tg := newFake(t, false)
+	limiter := budget.New(1, 1)
+	m := &Mastodon{HTTP: c, Apps: &MemoryAppStore{}, AppName: "x", Website: "https://x.example",
+		Budget: limiter}
+	cb := "https://bridge.example/callback/mastodon"
+
+	release, err := limiter.Acquire(tg.APIHostOrHost())
+	if err != nil {
+		t.Fatal(err)
+	}
+	// Precondition: the budget for this host is full.
+	if _, err := limiter.Acquire(tg.APIHostOrHost()); !errors.Is(err, budget.ErrBusy) {
+		t.Fatalf("precondition: %v", err)
+	}
+	if _, _, err := m.Start(context.Background(), tg, cb); !errors.Is(err, budget.ErrBusy) {
+		t.Fatalf("registration over budget: %v", err)
+	}
+	if len(f.registered) != 0 {
+		t.Fatalf("registration sent despite refusal: %v", f.registered)
+	}
+	release()
+	// The refusal was not a failure: registration proceeds at once,
+	// with no backoff in the way.
+	if _, _, err := m.Start(context.Background(), tg, cb); err != nil {
+		t.Fatal(err)
+	}
+	if len(f.registered) != 1 {
+		t.Fatalf("registered %v", f.registered)
+	}
+	// Now the app is cached: a full budget does not refuse Start.
+	release, err = limiter.Acquire(tg.APIHostOrHost())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer release()
+	if _, _, err := m.Start(context.Background(), tg, cb); err != nil {
+		t.Fatalf("cached app refused by full budget: %v", err)
+	}
+	if len(f.registered) != 1 {
+		t.Fatalf("registered %v", f.registered)
+	}
+}
+
+// Concurrent first logins to one host register once, even when the
+// registration fails: the waiters see the backoff, not another POST.
+func TestConcurrentRegistrationOnce(t *testing.T) {
+	f, c, tg := newFake(t, false)
+	f.failApps = true
+	m := &Mastodon{HTTP: c, Apps: &MemoryAppStore{}, AppName: "x", Website: "https://x.example",
+		Budget: budget.New(32, 8)}
+	cb := "https://bridge.example/callback/mastodon"
+	const n = 8
+	var wg sync.WaitGroup
+	for range n {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			_, _, _ = m.Start(context.Background(), tg, cb)
+		}()
+	}
+	wg.Wait()
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if len(f.registered) != 1 {
+		t.Fatalf("registered %v, want one POST", f.registered)
 	}
 }
 

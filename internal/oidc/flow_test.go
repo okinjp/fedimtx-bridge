@@ -20,6 +20,7 @@ import (
 	"github.com/go-jose/go-jose/v4"
 	"github.com/go-jose/go-jose/v4/jwt"
 
+	"gitlab.com/okin-jp-group/fedimtx-bridge/internal/budget"
 	"gitlab.com/okin-jp-group/fedimtx-bridge/internal/identity"
 	"gitlab.com/okin-jp-group/fedimtx-bridge/internal/keys"
 	"gitlab.com/okin-jp-group/fedimtx-bridge/internal/seal"
@@ -42,6 +43,7 @@ type fakeUpstream struct {
 	id            identity.Identity
 	deny          bool
 	failed        error
+	finishes      int
 	revoked       []string
 	revokeTargets []Target
 	revokeErr     error
@@ -58,6 +60,7 @@ func (f *fakeUpstream) Start(_ context.Context, t Target, cb string) (string, ma
 }
 
 func (f *fakeUpstream) Finish(_ context.Context, r *http.Request, t Target, cb string, st map[string]string) (identity.Identity, error) {
+	f.finishes++
 	if r.URL.Query().Get("session") != st["session"] {
 		return identity.Identity{}, errors.New("session mismatch")
 	}
@@ -70,9 +73,15 @@ func (f *fakeUpstream) Finish(_ context.Context, r *http.Request, t Target, cb s
 	return f.id, nil
 }
 
-type fakeResolver struct{ host string }
+type fakeResolver struct {
+	host string
+	err  error
+}
 
 func (f fakeResolver) Resolve(_ context.Context, in string) (Target, error) {
+	if f.err != nil {
+		return Target{}, f.err
+	}
 	if !strings.Contains(in, "@") {
 		return Target{}, &UserError{Msg: "見つかりません"}
 	}
@@ -389,5 +398,83 @@ func TestStatelessRevokes(t *testing.T) {
 	b, _ := io.ReadAll(resp.Body)
 	if resp.StatusCode != 200 || !strings.Contains(string(b), "連携アプリ一覧") || !strings.Contains(string(b), "code=") {
 		t.Fatalf("notice: %d %s", resp.StatusCode, b)
+	}
+}
+
+// With the upstream budget full, the callback is refused at once
+// (503, no queueing), Finish is never called, and the flow cookie
+// survives so reloading the callback retries the same login.
+func TestCallbackBusyKeepsFlow(t *testing.T) {
+	e := newEnv(t)
+	limiter := budget.New(1, 1)
+	e.p.Budget = limiter
+	release, err := limiter.Acquire("mi.example")
+	if err != nil {
+		t.Fatal(err)
+	}
+	// Precondition: no slot for this host.
+	if _, err := limiter.Acquire("mi.example"); !errors.Is(err, budget.ErrBusy) {
+		t.Fatalf("precondition: %v", err)
+	}
+	resp, err := e.c.Get(e.authorizeURL(nil))
+	if err != nil {
+		t.Fatal(err)
+	}
+	resp.Body.Close()
+	resp, err = e.c.PostForm(e.srv.URL+"/authorize", url.Values{"handle": {"@okin@mi.example"}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	b, _ := io.ReadAll(resp.Body)
+	resp.Body.Close()
+	if resp.StatusCode != http.StatusServiceUnavailable {
+		t.Fatalf("busy callback: %d %s", resp.StatusCode, b)
+	}
+	if !strings.Contains(string(b), "混み合っています") || !strings.Contains(string(b), "再読み込み") {
+		t.Fatalf("busy page: %s", b)
+	}
+	if resp.Header.Get("Retry-After") == "" {
+		t.Error("no Retry-After on busy callback")
+	}
+	if e.up.finishes != 0 {
+		t.Fatalf("Finish called %d times despite refusal", e.up.finishes)
+	}
+	release()
+	// Reloading the same callback now completes the login.
+	resp, err = e.c.Get(e.srv.URL + "/callback/miauth?session=abc")
+	if err != nil {
+		t.Fatal(err)
+	}
+	resp.Body.Close()
+	loc, _ := url.Parse(resp.Header.Get("Location"))
+	if resp.StatusCode != http.StatusSeeOther || loc.Query().Get("code") == "" {
+		t.Fatalf("retry after busy: %d %v", resp.StatusCode, loc)
+	}
+	if e.up.finishes != 1 {
+		t.Fatalf("Finish called %d times, want 1", e.up.finishes)
+	}
+}
+
+// A budget refusal while resolving the handle shows the busy message
+// on the form, with Retry-After.
+func TestLoginBusyShowsForm(t *testing.T) {
+	e := newEnv(t)
+	e.p.Resolver = fakeResolver{err: budget.ErrBusy}
+	resp, err := e.c.Get(e.authorizeURL(nil))
+	if err != nil {
+		t.Fatal(err)
+	}
+	resp.Body.Close()
+	resp, err = e.c.PostForm(e.srv.URL+"/authorize", url.Values{"handle": {"@okin@cold.example"}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	b, _ := io.ReadAll(resp.Body)
+	resp.Body.Close()
+	if resp.StatusCode != 200 || !strings.Contains(string(b), "混み合っています") || !strings.Contains(string(b), "<form") {
+		t.Fatalf("busy login: %d %s", resp.StatusCode, b)
+	}
+	if resp.Header.Get("Retry-After") == "" {
+		t.Error("no Retry-After on busy login")
 	}
 }

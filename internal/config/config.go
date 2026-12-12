@@ -32,6 +32,7 @@ type Config struct {
 	Gates     Gates     `toml:"gates"`
 	Localpart Localpart `toml:"localpart"`
 	Database  Database  `toml:"database"`
+	Upstream  Upstream  `toml:"upstream"`
 	Liveness  Liveness  `toml:"liveness"`
 	Session   Session   `toml:"session"`
 	OnDead    OnDead    `toml:"on_dead"`
@@ -101,6 +102,26 @@ type Database struct {
 	// A file, not a config value, so the password is not in the config
 	// that is copied to every node.
 	DSNFile string `toml:"dsn_file"`
+}
+
+// Upstream caps the work the unauthenticated login endpoints can send
+// upstream at once (spec 6). One login request can become several
+// upstream requests (WebFinger, a host probe, an app registration, the
+// callback's token exchange), so concurrency towards upstream has a
+// ceiling overall and per host. Work served from cache takes no slot.
+// The limits are per node: with several nodes the effective ceiling is
+// the configured value times the node count.
+type Upstream struct {
+	// MaxConcurrent is how many upstream operations may run at once in
+	// total. Default 32; 0 is unlimited (not recommended).
+	MaxConcurrent *int `toml:"max_concurrent"`
+	// MaxConcurrentPerHost is the same per upstream host, so one host
+	// cannot take the whole budget. Default 8; 0 is unlimited.
+	MaxConcurrentPerHost *int `toml:"max_concurrent_per_host"`
+	// WebFingerCacheMinutes is how long an acct-to-host answer (and a
+	// "not known" answer) is kept in node memory. Default 5. It is a
+	// personal account's mapping, so it stays short: at most 60.
+	WebFingerCacheMinutes *int `toml:"webfinger_cache_minutes"`
 }
 
 // Liveness tunes the periodic upstream check (spec 8). DB modes only.
@@ -285,6 +306,24 @@ func (c *Config) Validate() error {
 		if c.Database.DSNFile == "" {
 			errs = append(errs, errors.New("database.dsn_file is required in postgres mode"))
 		}
+	}
+	setDefault(&c.Upstream.MaxConcurrent, 32)
+	setDefault(&c.Upstream.MaxConcurrentPerHost, 8)
+	setDefault(&c.Upstream.WebFingerCacheMinutes, 5)
+	for name, v := range map[string]int{
+		"max_concurrent":          *c.Upstream.MaxConcurrent,
+		"max_concurrent_per_host": *c.Upstream.MaxConcurrentPerHost,
+	} {
+		if v < 0 || v > 10000 {
+			errs = append(errs, fmt.Errorf("upstream.%s must be between 0 and 10000", name))
+		}
+	}
+	if *c.Upstream.MaxConcurrent > 0 &&
+		*c.Upstream.MaxConcurrentPerHost > *c.Upstream.MaxConcurrent {
+		errs = append(errs, errors.New("upstream.max_concurrent_per_host must not exceed upstream.max_concurrent"))
+	}
+	if *c.Upstream.WebFingerCacheMinutes < 1 || *c.Upstream.WebFingerCacheMinutes > 60 {
+		errs = append(errs, errors.New("upstream.webfinger_cache_minutes must be between 1 and 60"))
 	}
 	setDefault(&c.Liveness.GraceDays, 30)
 	if *c.Liveness.GraceDays < 0 {

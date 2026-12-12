@@ -23,6 +23,12 @@ import (
 type Canonical struct {
 	HTTP   *http.Client
 	Prober *fediprobe.Prober
+	// Lookup is the WebFinger acct-to-host lookup for the delegation
+	// back-check; nil uses Prober.LookupAccountHost. The bridge wires
+	// Resolver.LookupAccountHostUnderBudget here, so the back-check
+	// shares the short WebFinger cache and runs under the callback's
+	// budget slot instead of taking a second one (spec 6).
+	Lookup func(ctx context.Context, user, host string) (string, error)
 }
 
 // errTemporary: the answer must not fall back to the server host, which
@@ -61,7 +67,11 @@ func (c *Canonical) Host(ctx context.Context, t oidc.Target, id identity.Identit
 	if domain == server {
 		return server, nil
 	}
-	back, err := c.Prober.LookupAccountHost(ctx, id.Username, domain)
+	lookup := c.Lookup
+	if lookup == nil {
+		lookup = c.Prober.LookupAccountHost
+	}
+	back, err := lookup(ctx, id.Username, domain)
 	if errors.Is(err, fediprobe.ErrAccountHostTemporary) {
 		return "", errTemporary
 	}
