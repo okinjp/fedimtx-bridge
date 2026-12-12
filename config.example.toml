@@ -7,6 +7,8 @@ issuer = "https://auth.fediu.casa"
 mode = "stateless"
 # 上流の認可画面に出す名前(既定は issuer のホスト名)
 name = "fediu.casa"
+# 運用者情報のページ。全ページのフッターにリンクが出る(任意、https のみ)
+# operator_url = "https://example.invalid/about"
 
 [keys]
 # 鍵は DB と別ファイル・別バックアップ。作り方:
@@ -113,6 +115,8 @@ host_gone = "none"
 # 違うことがある。whois の associate 文にも使うので、on_dead が
 # none でも書いておくとよい。
 # server_name = "fediu.casa"
+# 運用者情報のページ。全ページのフッターにリンクが出る(任意、https のみ)
+# operator_url = "https://example.invalid/about"
 # サーバー管理者ユーザーのアクセストークンを書いたファイル。
 # admin_token_file = "/etc/fedimtx-bridge/matrix-admin.token"
 # その管理者ユーザーの ID。ロック・ログアウトの対象にしない。

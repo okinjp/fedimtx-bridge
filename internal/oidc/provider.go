@@ -161,17 +161,20 @@ type AccountManager interface {
 
 // Provider is the OpenID Provider.
 type Provider struct {
-	Issuer    string
-	Keys      *keys.Set
-	Clients   map[string]*Client
-	Flow      *seal.Sealer // cookie key
-	Code      *seal.Sealer // code key
-	SubKey    []byte
-	Localpart func(id identity.Identity) string
-	Claims    identity.Options
-	Resolver  Resolver
-	Upstreams map[string]Upstream
-	Gate      Gate
+	Issuer string
+	// OperatorURL, when set, is linked as 運用者情報 in the footer of
+	// every browser page.
+	OperatorURL string
+	Keys        *keys.Set
+	Clients     map[string]*Client
+	Flow        *seal.Sealer // cookie key
+	Code        *seal.Sealer // code key
+	SubKey      []byte
+	Localpart   func(id identity.Identity) string
+	Claims      identity.Options
+	Resolver    Resolver
+	Upstreams   map[string]Upstream
+	Gate        Gate
 	// Canonical gives the canonical host of a logged-in account (spec 4).
 	// nil keeps the host the resolver found.
 	Canonical func(ctx context.Context, t Target, id identity.Identity) (string, error)

@@ -92,6 +92,26 @@ func (p *Provider) getFlow(r *http.Request) (*flow, bool) {
 	return &f, true
 }
 
+// hostOf is the host part of a URL, "" when it does not parse.
+func hostOf(raw string) string {
+	u, err := url.Parse(raw)
+	if err != nil {
+		return ""
+	}
+	return u.Host
+}
+
+// hasSession says whether a valid bridge session exists, for showing
+// the /account entrance on the login page. Any failure is just "no":
+// the link is a convenience, not a gate.
+func (p *Provider) hasSession(r *http.Request) bool {
+	if !p.Session || p.Accounts == nil {
+		return false
+	}
+	_, ok, err := p.validSession(r)
+	return err == nil && ok
+}
+
 // authorize validates the request and shows the handle form. Until client_id
 // and redirect_uri check out, errors are shown here and never redirected.
 func (p *Provider) authorize(w http.ResponseWriter, r *http.Request) {
@@ -140,7 +160,7 @@ func (p *Provider) authorize(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "internal error", http.StatusInternalServerError)
 		return
 	}
-	p.page(w, http.StatusOK, pageData{Form: true, Handle: q.Get("login_hint")})
+	p.page(w, http.StatusOK, pageData{Form: true, Handle: q.Get("login_hint"), Dest: hostOf(redirect), AccountLink: p.hasSession(r)})
 }
 
 // login takes the handle and sends the browser upstream.
@@ -157,7 +177,7 @@ func (p *Provider) login(w http.ResponseWriter, r *http.Request) {
 	r.Body = http.MaxBytesReader(w, r.Body, 4096)
 	input := strings.TrimSpace(r.PostFormValue("handle"))
 	if input == "" {
-		p.page(w, http.StatusOK, pageData{Form: true, Error: "アカウントかサーバーを入力してください。"})
+		p.page(w, http.StatusOK, pageData{Form: true, Error: "アカウントかサーバーを入力してください。", Dest: hostOf(f.RedirectURI)})
 		return
 	}
 	t, err := p.Resolver.Resolve(r.Context(), input)
@@ -165,12 +185,12 @@ func (p *Provider) login(w http.ResponseWriter, r *http.Request) {
 		if errors.Is(err, budget.ErrBusy) {
 			w.Header().Set("Retry-After", "5")
 		}
-		p.page(w, http.StatusOK, pageData{Form: true, Handle: input, Error: userMessage(err, "このサーバーにはログインできません。")})
+		p.page(w, http.StatusOK, pageData{Form: true, Handle: input, Error: userMessage(err, "このサーバーにはログインできません。"), Dest: hostOf(f.RedirectURI)})
 		return
 	}
 	up, ok := p.Upstreams[t.Method]
 	if !ok {
-		p.page(w, http.StatusOK, pageData{Form: true, Handle: input, Error: "このサーバーの方式には対応していません。"})
+		p.page(w, http.StatusOK, pageData{Form: true, Handle: input, Error: "このサーバーの方式には対応していません。", Dest: hostOf(f.RedirectURI)})
 		return
 	}
 	dest, state, err := up.Start(r.Context(), t, p.callbackURL(t.Method))
@@ -187,7 +207,7 @@ func (p *Provider) login(w http.ResponseWriter, r *http.Request) {
 		if errors.Is(err, budget.ErrBusy) {
 			w.Header().Set("Retry-After", "5")
 		}
-		p.page(w, http.StatusOK, pageData{Form: true, Handle: input, Error: userMessage(err, "サーバーに接続できませんでした。")})
+		p.page(w, http.StatusOK, pageData{Form: true, Handle: input, Error: userMessage(err, "サーバーに接続できませんでした。"), Dest: hostOf(f.RedirectURI)})
 		return
 	}
 	f.Target, f.Up = &t, state
@@ -558,7 +578,7 @@ func userMessage(err error, fallback string) string {
 
 func (p *Provider) notice(w http.ResponseWriter, dest, server string) {
 	w.Header().Set("Content-Type", "text/html; charset=utf-8")
-	_ = noticeTmpl.Execute(w, struct{ Dest, Server string }{dest, server})
+	_ = noticeTmpl.Execute(w, struct{ Dest, Server, OperatorURL string }{dest, server, p.OperatorURL})
 }
 
 var noticeTmpl = template.Must(template.New("notice").Parse(`<!doctype html>
@@ -566,23 +586,34 @@ var noticeTmpl = template.Must(template.New("notice").Parse(`<!doctype html>
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>ログインしました</title>
 <meta http-equiv="refresh" content="10;url={{.Dest}}">
-<style>body{font-family:system-ui,sans-serif;max-width:28rem;margin:3rem auto;padding:0 1rem;line-height:1.6}</style>
+<style>body{max-width:28rem}` + pageCSS + `</style>
 </head><body>
 <h1>ログインしました</h1>
 <p>このブリッジはサーバーから受け取った連携を保持しません。自動で取り消せなかったため、気になる場合は <a href="{{.Server}}" rel="noreferrer">{{.Server}}</a> の設定にある連携アプリ一覧から削除できます。</p>
 <p><a href="{{.Dest}}">続ける</a>(10秒後に自動で進みます)</p>
+` + footerTmpl + `
 </body></html>`))
 
 type pageData struct {
 	Form   bool
 	Handle string
 	Error  string
-	DB     bool // DB mode: mention the periodic liveness check (spec 8)
 	Busy   bool // budget refusal on the callback: reloading retries
+	// Dest is the host of the redirect_uri this login returns to,
+	// shown so a person arriving from any client can tell which
+	// server they are logging in to. It is the return host, which
+	// for Matrix is the homeserver; the wording says 戻り先, not
+	// ログイン先, because a client could register a redirect on
+	// another host than the service itself.
+	Dest string
+	// AccountLink shows the way to /account when a bridge session
+	// already exists (DB modes): the page otherwise has no entrance.
+	AccountLink bool
+	OperatorURL string
 }
 
 func (p *Provider) page(w http.ResponseWriter, status int, d pageData) {
-	d.DB = p.Session
+	d.OperatorURL = p.OperatorURL
 	w.Header().Set("Content-Type", "text/html; charset=utf-8")
 	w.WriteHeader(status)
 	_ = pageTmpl.Execute(w, d)
@@ -592,14 +623,11 @@ var pageTmpl = template.Must(template.New("page").Parse(`<!doctype html>
 <html lang="ja"><head><meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Fediverse アカウントでログイン</title>
-<style>
-body{font-family:system-ui,sans-serif;max-width:28rem;margin:3rem auto;padding:0 1rem;line-height:1.6}
+<style>body{max-width:28rem}
 input{width:100%;box-sizing:border-box;padding:.6rem;font-size:1rem}
-button{margin-top:.8rem;padding:.6rem 1.2rem;font-size:1rem}
-.err{color:#b00020}
-small{color:#555}
-</style></head><body>
+button{margin-top:.8rem;padding:.6rem 1.2rem;font-size:1rem}` + pageCSS + `</style></head><body>
 <h1>Fediverse アカウントでログイン</h1>
+{{if .Dest}}<p>戻り先: {{.Dest}}</p>{{end}}
 {{if .Error}}<p class="err">{{.Error}}</p>{{end}}
 {{if .Form}}<form method="post" action="/authorize">
 <label for="handle">アカウント(@user@example.com)かサーバー名</label>
@@ -608,6 +636,7 @@ small{color:#555}
 </form>
 {{else if .Busy}}<p>少し待って、このページを再読み込みしてください。ログインはまだ完了していません。</p>
 {{else}}<p>ログインを始めたアプリに戻って、もう一度やり直してください。</p>{{end}}
-<p><small>Misskey と Mastodon に対応しています。お使いのサーバーでログインを確認したあと、このページに戻ります。</small></p>
-{{if .DB}}<p><small>ログイン後、アカウントが存在し続けているか定期的に確認します。そのためにサーバーとの連携を保持します。</small></p>{{end}}
+<p><small>MisskeyとMastodon、そして互換APIのあるサーバーに対応しています。</small></p>
+{{if .AccountLink}}<p><small><a href="/account">アカウントの紐付け管理</a></small></p>{{end}}
+` + footerTmpl + `
 </body></html>`))

@@ -88,15 +88,20 @@ func TestDBFlowSessionAndAccountPage(t *testing.T) {
 	}
 	resp.Body.Close()
 
-	// Login page mentions the periodic check in DB mode.
+	// Login page: no liveness-check explanation (2026-12-12 UI
+	// decision: keeping the link is ordinary behaviour, not explained
+	// here), and no /account entrance before a session exists.
 	resp, err = e.c.Get(e.authorizeURL(nil))
 	if err != nil {
 		t.Fatal(err)
 	}
 	body, _ := io.ReadAll(resp.Body)
 	resp.Body.Close()
-	if !strings.Contains(string(body), "定期的に確認") {
-		t.Error("login page does not mention liveness check")
+	if strings.Contains(string(body), "定期的に確認") {
+		t.Error("login page still mentions liveness check")
+	}
+	if strings.Contains(string(body), "アカウントの紐付け管理") {
+		t.Error("login page shows /account entrance without a session")
 	}
 
 	// Full login: sub and localpart come from the authenticator, the
@@ -116,6 +121,17 @@ func TestDBFlowSessionAndAccountPage(t *testing.T) {
 	ur.Body.Close()
 	if !strings.Contains(string(ub), `"sub":"person-sub"`) || !strings.Contains(string(ub), `"username":"fixed=localpart"`) {
 		t.Errorf("userinfo: %s", ub)
+	}
+
+	// With a session, the login page offers the /account entrance.
+	resp, err = e.c.Get(e.authorizeURL(nil))
+	if err != nil {
+		t.Fatal(err)
+	}
+	body, _ = io.ReadAll(resp.Body)
+	resp.Body.Close()
+	if !strings.Contains(string(body), "アカウントの紐付け管理") {
+		t.Error("login page has no /account entrance with a session")
 	}
 
 	// Account page now opens with the session cookie.

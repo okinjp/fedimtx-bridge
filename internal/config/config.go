@@ -213,6 +213,9 @@ type Server struct {
 	Mode   Mode   `toml:"mode"`
 	// Name is shown to users on upstream consent pages. Default: issuer host.
 	Name string `toml:"name"`
+	// OperatorURL, when set, is linked as 運用者情報 in the footer of
+	// every browser page. Optional; empty shows no link.
+	OperatorURL string `toml:"operator_url"`
 }
 
 // Keys points at key files kept outside the database (spec 12).
@@ -270,6 +273,11 @@ func (c *Config) Validate() error {
 	case ModeStateless, ModeSQLite, ModePostgres:
 	default:
 		errs = append(errs, fmt.Errorf("server.mode: unknown mode %q", c.Server.Mode))
+	}
+	if c.Server.OperatorURL != "" {
+		if err := checkOperatorURL(c.Server.OperatorURL); err != nil {
+			errs = append(errs, err)
+		}
 	}
 	if err := checkIssuer(c.Server.Issuer); err != nil {
 		errs = append(errs, err)
@@ -486,6 +494,16 @@ func checkIssuer(s string) error {
 	}
 	if strings.HasSuffix(u.Path, "/") {
 		return fmt.Errorf("server.issuer: must not end with a slash: %q", s)
+	}
+	return nil
+}
+
+// The operator page is linked from every browser page, so it must be a
+// plain https URL: no credentials in the URL, no fragment.
+func checkOperatorURL(s string) error {
+	u, err := url.Parse(s)
+	if err != nil || u.Scheme != "https" || u.Host == "" || u.User != nil || u.Fragment != "" {
+		return fmt.Errorf("server.operator_url: must be an https URL without userinfo or fragment: %q", s)
 	}
 	return nil
 }

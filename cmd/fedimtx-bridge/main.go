@@ -218,12 +218,13 @@ func serve(args []string, checkOnly bool) error {
 	}
 	lp := cfg.Localpart
 	p := &oidc.Provider{
-		Issuer:  cfg.Server.Issuer,
-		Keys:    ks,
-		Clients: clients,
-		Flow:    flowSealer,
-		Code:    codeSealer,
-		SubKey:  sym[cfg.Keys.SubKeyFile],
+		Issuer:      cfg.Server.Issuer,
+		OperatorURL: cfg.Server.OperatorURL,
+		Keys:        ks,
+		Clients:     clients,
+		Flow:        flowSealer,
+		Code:        codeSealer,
+		SubKey:      sym[cfg.Keys.SubKeyFile],
 		Localpart: func(id identity.Identity) string {
 			return identity.Localpart(lp.For(id.Host), id.Username, id.Host)
 		},

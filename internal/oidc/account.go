@@ -29,7 +29,8 @@ type accountPageData struct {
 	Error    string
 	// Reauth shows the re-authentication form: the last operation was
 	// refused because the session's authentication was not fresh.
-	Reauth bool
+	Reauth      bool
+	OperatorURL string
 }
 
 func (p *Provider) registerAccount(mux *http.ServeMux) {
@@ -84,6 +85,7 @@ func (p *Provider) renderAccountReauth(w http.ResponseWriter, r *http.Request, s
 	w.Header().Set("Content-Type", "text/html; charset=utf-8")
 	_ = accountTmpl.Execute(w, accountPageData{
 		Accounts: accts, Notice: notice, Error: errMsg, Reauth: reauth,
+		OperatorURL: p.OperatorURL,
 	})
 }
 
@@ -258,14 +260,10 @@ var accountTmpl = template.Must(template.New("account").Parse(`<!doctype html>
 <html lang="ja"><head><meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>アカウント</title>
-<style>
-body{font-family:system-ui,sans-serif;max-width:32rem;margin:3rem auto;padding:0 1rem;line-height:1.6}
+<style>body{max-width:32rem}
 input{box-sizing:border-box;padding:.5rem;font-size:1rem}
 button{padding:.4rem 1rem;font-size:1rem}
-.err{color:#b00020}.notice{color:#17603a}
-li{margin:.8rem 0}form{display:inline}
-small{color:#555}
-</style></head><body>
+li{margin:.8rem 0}form{display:inline}` + pageCSS + `</style></head><body>
 <h1>アカウント</h1>
 {{if .Notice}}<p class="notice">{{.Notice}}</p>{{end}}
 {{if .Error}}<p class="err">{{.Error}}</p>{{end}}
@@ -285,16 +283,17 @@ small{color:#555}
 </ul>
 <p><small>外したアカウントは、しばらくの間、新規登録や別の利用者への追加ができません。同じ利用者へ戻す追加はすぐにできます。</small></p>
 <h2>アカウントを追加</h2>
-<p><small>追加するアカウントでもログイン確認をします。ブリッジへの本人確認が新しいうちに、両方を操作できることが確認できたときだけ紐づきます。本人確認が古くなっている場合は、先に紐づいているアカウントで本人確認をやり直してから追加してください。</small></p>
+<p><small>直近の認証記録によっては、先に既存のアカウントでのログインを求めることがあります。</small></p>
 <form method="post" action="/account/link">
 <label>アカウント(@user@example.com)かサーバー名 <input name="handle" required></label>
 <button type="submit">追加する</button>
 </form>
 <h2>退会</h2>
-<p><small>保持している連携を取り消し、ブリッジのデータを削除します。Matrix のアカウント自体は残ります。アカウントを外す操作と退会は、本人確認が新しいうちだけできます。古くなっている場合は先に本人確認をやり直してください。</small></p>
+<p><small>保持している連携を取り消し、ブリッジのデータを削除します。Matrix のアカウント自体は残ります。</small></p>
 <form method="post" action="/account/withdraw">
 <label><input type="checkbox" name="confirm" value="yes"> 退会します</label>
 <button type="submit">退会する</button>
 </form>
 <p><form method="post" action="/account/logout"><button type="submit">ブリッジからログアウト</button></form></p>
+` + footerTmpl + `
 </body></html>`))
