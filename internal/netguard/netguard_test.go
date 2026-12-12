@@ -7,6 +7,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"net/netip"
+	"net/url"
 	"strings"
 	"testing"
 )
@@ -20,6 +21,33 @@ func TestPublic(t *testing.T) {
 	for _, s := range []string{"1.1.1.1", "2606:4700:4700::1111", "::ffff:8.8.8.8"} {
 		if !Public(netip.MustParseAddr(s)) {
 			t.Errorf("%s should be allowed", s)
+		}
+	}
+	// A zone names a local interface, so a zoned address is never a public
+	// destination — not even a zoned copy of a public address. (Prefix
+	// containment alone would wave these through: Contains is false for a
+	// zoned address, so ::1%lo read as "public" before this check.)
+	for _, s := range []string{"::1%lo", "fe80::1%eth0", "2606:4700:4700::1111%eth0"} {
+		ip := netip.MustParseAddr(s)
+		if ip.Zone() == "" {
+			t.Fatalf("%s parsed without a zone; the test would not reach the zone check", s)
+		}
+		if Public(ip) {
+			t.Errorf("%s should be refused (zone)", s)
+		}
+	}
+}
+
+func TestCheckURLRefusesZone(t *testing.T) {
+	// The URL form of a zoned literal, as typed into the login form or
+	// handed back in upstream metadata / a redirect.
+	for _, s := range []string{"https://[::1%25lo]/", "https://[fe80::1%25eth0]/"} {
+		u, err := url.Parse(s)
+		if err != nil {
+			t.Fatalf("%s: %v", s, err)
+		}
+		if err := CheckURL(u, Options{}); !errors.Is(err, ErrRefused) {
+			t.Errorf("%s should be refused: %v", s, err)
 		}
 	}
 }

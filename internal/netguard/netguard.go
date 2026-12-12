@@ -52,9 +52,12 @@ var blocked = func() []netip.Prefix {
 var ErrRefused = errors.New("netguard: refused")
 
 // Public reports whether ip may be contacted. IPv4-mapped IPv6 counts as IPv4.
+// A zoned address (::1%lo) names a local interface and is never public:
+// Prefix.Contains is false for zoned addresses, so the range check below
+// alone would wave ::1%lo through as if it were a public destination.
 func Public(ip netip.Addr) bool {
 	ip = ip.Unmap()
-	if !ip.IsValid() {
+	if !ip.IsValid() || ip.Zone() != "" {
 		return false
 	}
 	for _, p := range blocked {
@@ -190,9 +193,14 @@ func control(o Options, allowPrivate bool) func(network, address string, _ sysca
 }
 
 // CheckURL accepts only https URLs without userinfo, on 443 unless AnyPort.
+// A zoned address literal (https://[::1%25lo]/) is refused here too, so a
+// user-typed host or an upstream-supplied endpoint never reaches the dialer.
 func CheckURL(u *url.URL, o Options) error {
 	if u.Scheme != "https" || u.Host == "" || u.User != nil {
 		return fmt.Errorf("%w: not a plain https URL: %s", ErrRefused, u.Redacted())
+	}
+	if ip, err := netip.ParseAddr(u.Hostname()); err == nil && ip.Zone() != "" {
+		return fmt.Errorf("%w: zoned address: %s", ErrRefused, u.Redacted())
 	}
 	if p := u.Port(); p != "" && p != "443" && !o.AnyPort {
 		return fmt.Errorf("%w: port %s", ErrRefused, p)
