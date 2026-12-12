@@ -36,7 +36,8 @@ redirect_uris = ["https://fediu.casa/_tuwunel/sso/callback/fedi-bridge"]
 birthdate = false   # Misskey の誕生日(誰にでも公開されている値)
 locale = false
 
-# Matrix の localpart(username クレーム)。変更は新規作成にだけ効く
+# Matrix の localpart(username クレーム)。変更は新規作成にだけ効く。
+# DB モードでは人ごとに一意で、衝突したら -2, -3, ... と接尾辞が付く(仕様書11章)
 [localpart]
 template = "{user}={host}"
 # ホストごとの上書き。{host} を含まないテンプレートは1ホストまで
@@ -69,6 +70,9 @@ grace_days = 30
 # 自動で解除する。logout は全デバイスをログアウトする(復活すれば
 # ログインし直せる)。無効化(deactivate)は取り消せないので選択肢に無い。
 # サーバー管理者のアカウントはロック・ログアウトしない。
+# 注意: 正規ドメインと API ホストが違う Mastodon の利用者は、再ログインで
+# api_host が記録されるまで生存確認が届かないことがある。lock / logout を
+# 有効化するのは対象者全員が一度再ログインしてからにすること(仕様書4章)。
 [on_dead]
 suspended = "none"
 deleted = "none"    # 追悼(memorial)もここ

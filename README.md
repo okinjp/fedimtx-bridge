@@ -20,6 +20,11 @@ fedimtx-bridge held -config config.toml list         # 保留ホストの一覧�
 
 設定は [config.example.toml](config.example.toml) を参照。
 
+DB モードの移行注意(仕様書4章・12章):
+
+- Mastodon で正規ドメイン(LOCAL_DOMAIN)と API のホスト(WEB_DOMAIN)が違うサーバーの利用者は、api_host が記録される前の行が残っていると生存確認が正規ドメイン宛てになる。再ログインで直るので、on_dead(lock・logout)を有効化するのは対象者全員が一度再ログインしてからにする
+- 起動時のマイグレーションで localpart の重複や大小文字だけ違う acct が見つかると、勝手に統合・改名せず、重複を示して起動を止める。手で解消してから再起動する
+
 ## 進み具合
 
 - [x] M1 骨組み: 設定の読み込みと検証、署名鍵のローテーション(90日更新、旧鍵30日公開)、discovery・JWKS・revoke(常に {})

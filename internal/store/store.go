@@ -107,7 +107,7 @@ func open(ctx context.Context, db *sql.DB, d Dialect, key []byte) (*Store, error
 }
 
 // schemaVersion is bumped when a migration is added below.
-const schemaVersion = 2
+const schemaVersion = 3
 
 var migrations = []string{`
 CREATE TABLE IF NOT EXISTS persons (
@@ -171,6 +171,10 @@ ALTER TABLE persons ADD COLUMN matrix_user_id TEXT NOT NULL DEFAULT '';
 ALTER TABLE persons ADD COLUMN matrix_locked INTEGER NOT NULL DEFAULT 0;
 ALTER TABLE persons ADD COLUMN matrix_locked_at INTEGER NOT NULL DEFAULT 0;
 ALTER TABLE persons ADD COLUMN matrix_logout_at INTEGER NOT NULL DEFAULT 0;
+`, `
+DROP INDEX IF EXISTS upstream_accounts_acct;
+CREATE UNIQUE INDEX upstream_accounts_acct ON upstream_accounts(lower(acct));
+CREATE UNIQUE INDEX persons_localpart ON persons(localpart);
 `}
 
 // migrate applies any missing migrations. It is deliberately simple: a
@@ -209,6 +213,18 @@ func (s *Store) migrate(ctx context.Context) error {
 		if err != nil {
 			return err
 		}
+		if v+1 == 3 {
+			// The unique indexes below cannot be built over duplicates.
+			// Refuse with the offending values instead of guessing which
+			// person or account should win: merging or renaming here
+			// could silently hand one person's Matrix account to
+			// another. The transaction rolls back, the version stays
+			// at 2, and an admin resolves the rows by hand (spec 12).
+			if err := checkV3Duplicates(ctx, tx); err != nil {
+				tx.Rollback()
+				return err
+			}
+		}
 		for _, stmt := range strings.Split(ddl, ";\n") {
 			if strings.TrimSpace(stmt) == "" {
 				continue
@@ -226,6 +242,42 @@ func (s *Store) migrate(ctx context.Context) error {
 			return fmt.Errorf("store: migrate to %d: %w", v+1, err)
 		}
 		v++
+	}
+	return nil
+}
+
+// checkV3Duplicates reports rows that would break the v3 unique indexes:
+// accts that differ only in letter case, and persons sharing a localpart.
+func checkV3Duplicates(ctx context.Context, tx *sql.Tx) error {
+	var problems []string
+	for _, q := range []struct{ what, query string }{
+		{"acct (case-insensitive)", `SELECT lower(acct), COUNT(*) FROM upstream_accounts
+			GROUP BY lower(acct) HAVING COUNT(*) > 1 ORDER BY lower(acct) LIMIT 10`},
+		{"localpart (case-insensitive)", `SELECT lower(localpart), COUNT(*) FROM persons
+			GROUP BY lower(localpart) HAVING COUNT(*) > 1 ORDER BY lower(localpart) LIMIT 10`},
+	} {
+		rows, err := tx.QueryContext(ctx, q.query)
+		if err != nil {
+			return fmt.Errorf("store: migrate to 3: duplicate check: %w", err)
+		}
+		for rows.Next() {
+			var value string
+			var n int
+			if err := rows.Scan(&value, &n); err != nil {
+				rows.Close()
+				return fmt.Errorf("store: migrate to 3: duplicate check: %w", err)
+			}
+			problems = append(problems, fmt.Sprintf("%s %q x%d", q.what, value, n))
+		}
+		if err := rows.Err(); err != nil {
+			rows.Close()
+			return fmt.Errorf("store: migrate to 3: duplicate check: %w", err)
+		}
+		rows.Close()
+	}
+	if len(problems) > 0 {
+		return fmt.Errorf("store: migrate to 3: duplicates must be resolved by hand first (nothing was changed): %s",
+			strings.Join(problems, "; "))
 	}
 	return nil
 }
@@ -297,7 +349,7 @@ type Person struct {
 	Sub         string
 	CreatedAt   time.Time
 	State       string // "active" or "dead" (no living account, spec 5)
-	Localpart   string // fixed at creation; primary changes never move it
+	Localpart   string // fixed at creation, unique across persons; primary changes never move it
 	PrimaryHost string
 	PrimaryID   string
 	// MatrixUserID is the downstream account on_dead acts on when it is
@@ -326,7 +378,7 @@ type Account struct {
 	Username    string
 	Software    string
 	Method      string // miauth | misskey-oauth2 | mastodon
-	APIHost     string
+	APIHost     string // where the API lives when it is not Host (Mastodon WEB_DOMAIN); "" means Host
 	AuthURL     string
 	TokenURL    string
 	Profile     identity.Identity
@@ -397,9 +449,12 @@ func (s *Store) GetAccount(ctx context.Context, host, id string, withToken bool)
 	return a, err
 }
 
-// AccountByAcct returns the account known under acct, or nil.
+// AccountByAcct returns the account known under acct, or nil. Letter case
+// is folded: acct is an identity, and "Okin@host" and "okin@host" must not
+// become two people (spec 4). The stored form keeps the upstream's case.
 func (s *Store) AccountByAcct(ctx context.Context, acct string) (*Account, error) {
-	row := s.db.QueryRowContext(ctx, s.q(`SELECT `+accountCols+` FROM upstream_accounts WHERE acct = ?`), acct)
+	row := s.db.QueryRowContext(ctx, s.q(`SELECT `+accountCols+`
+		FROM upstream_accounts WHERE lower(acct) = lower(?)`), acct)
 	a, err := s.scanAccount(row, false)
 	if err == sql.ErrNoRows {
 		return nil, nil
@@ -425,16 +480,10 @@ func scanPerson(sc interface{ Scan(...any) error }) (*Person, error) {
 	return &p, nil
 }
 
-// AccountByAcctFold is AccountByAcct ignoring letter case, for the admin
-// CLI where a human types the acct. Login paths keep the exact form.
+// AccountByAcctFold is AccountByAcct under the name the admin CLI uses,
+// where a human types the acct. Both fold letter case.
 func (s *Store) AccountByAcctFold(ctx context.Context, acct string) (*Account, error) {
-	row := s.db.QueryRowContext(ctx, s.q(`SELECT `+accountCols+`
-		FROM upstream_accounts WHERE lower(acct) = lower(?)`), acct)
-	a, err := s.scanAccount(row, false)
-	if err == sql.ErrNoRows {
-		return nil, nil
-	}
-	return a, err
+	return s.AccountByAcct(ctx, acct)
 }
 
 // GetPerson returns the person, or nil when unknown.
@@ -556,37 +605,88 @@ func (s *Store) checkLinkable(ctx context.Context, tx *sql.Tx, sub string, a Acc
 	if err != sql.ErrNoRows {
 		return err
 	}
-	var otherID string
-	err = tx.QueryRowContext(ctx, s.q(`SELECT upstream_id FROM upstream_accounts WHERE acct = ?`), a.Acct).Scan(&otherID)
-	if err == nil && otherID != a.ID {
+	// Case-folded: an acct that differs only in letter case is the same
+	// acct. The exact (host, id) row was handled above, so any folded
+	// match here is a different account claiming the acct.
+	var found int
+	err = tx.QueryRowContext(ctx, s.q(`SELECT 1 FROM upstream_accounts
+		WHERE lower(acct) = lower(?)`), a.Acct).Scan(&found)
+	if err == nil {
 		return ErrAcctConflict
 	}
-	if err != nil && err != sql.ErrNoRows {
+	if err != sql.ErrNoRows {
 		return err
 	}
 	return nil
 }
 
-// CreatePerson makes a person with their first account. The sub and
-// localpart are computed by the caller (spec 4, 11) and never change after.
-func (s *Store) CreatePerson(ctx context.Context, p Person, a Account) error {
+// CreatePerson makes a person with their first account and returns the
+// localpart actually stored. The sub is computed by the caller (spec 4)
+// and never changes after. The localpart is the caller's candidate
+// (spec 11): when another person already holds it — template character
+// replacement can fold two usernames onto one localpart — the new person
+// gets "-2", "-3", ... appended until it is unique, rather than being
+// refused or silently sharing a Matrix account. Allocation folds letter
+// case too, so a case variant cannot slip past.
+func (s *Store) CreatePerson(ctx context.Context, p Person, a Account) (string, error) {
+	// A concurrent creation on another node can take the candidate
+	// between the check and the insert; the unique index then refuses
+	// the insert and the whole attempt retries with the next suffix.
+	for attempt := 0; attempt < 100; attempt++ {
+		localpart, retry, err := s.createPersonOnce(ctx, p, a)
+		if err == nil {
+			return localpart, nil
+		}
+		if !retry {
+			return "", err
+		}
+	}
+	return "", errors.New("store: could not allocate a unique localpart")
+}
+
+func (s *Store) createPersonOnce(ctx context.Context, p Person, a Account) (localpart string, retry bool, err error) {
 	tx, err := s.db.BeginTx(ctx, nil)
 	if err != nil {
-		return err
+		return "", false, err
 	}
 	defer tx.Rollback()
 	if err := s.checkLinkable(ctx, tx, p.Sub, a); err != nil {
-		return err
+		return "", false, err
+	}
+	localpart = p.Localpart
+	for n := 2; ; n++ {
+		var taken int
+		err := tx.QueryRowContext(ctx, s.q(`SELECT COUNT(*) FROM persons
+			WHERE lower(localpart) = lower(?)`), localpart).Scan(&taken)
+		if err != nil {
+			return "", false, err
+		}
+		if taken == 0 {
+			break
+		}
+		localpart = fmt.Sprintf("%s-%d", p.Localpart, n)
 	}
 	if _, err := tx.ExecContext(ctx, s.q(`INSERT INTO persons (sub, created_at, state, localpart, primary_host, primary_id)
-		VALUES (?, ?, 'active', ?, ?, ?)`), p.Sub, unix(s.now()), p.Localpart, a.Host, a.ID); err != nil {
-		return err
+		VALUES (?, ?, 'active', ?, ?, ?)`), p.Sub, unix(s.now()), localpart, a.Host, a.ID); err != nil {
+		// Retry only when the candidate really was taken under us;
+		// any other failure (a sub clash, say) is the caller's error.
+		tx.Rollback()
+		var taken int
+		qerr := s.db.QueryRowContext(ctx, s.q(`SELECT COUNT(*) FROM persons
+			WHERE lower(localpart) = lower(?) AND sub <> ?`), localpart, p.Sub).Scan(&taken)
+		if qerr == nil && taken > 0 {
+			return "", true, err
+		}
+		return "", false, err
 	}
 	a.PersonSub = p.Sub
 	if err := s.insertAccount(ctx, tx, a); err != nil {
-		return err
+		return "", false, err
 	}
-	return tx.Commit()
+	if err := tx.Commit(); err != nil {
+		return "", false, err
+	}
+	return localpart, false, nil
 }
 
 // LinkAccount adds an account to an existing person (spec 5), or refreshes

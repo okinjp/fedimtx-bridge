@@ -12,16 +12,20 @@ import (
 )
 
 type fakeAuth struct {
-	linked []string
-	accts  []AccountInfo
-	acts   []string
+	loginTarget Target
+	linkTarget  Target
+	linked      []string
+	accts       []AccountInfo
+	acts        []string
 }
 
-func (f *fakeAuth) Login(_ context.Context, _ Target, _ string, id identity.Identity) (AuthResult, error) {
+func (f *fakeAuth) Login(_ context.Context, t Target, _ string, id identity.Identity) (AuthResult, error) {
+	f.loginTarget = t
 	return AuthResult{Sub: "person-sub", Identity: id, Localpart: "fixed=localpart"}, nil
 }
 
-func (f *fakeAuth) Link(_ context.Context, sub string, _ Target, _ string, id identity.Identity) error {
+func (f *fakeAuth) Link(_ context.Context, sub string, t Target, _ string, id identity.Identity) error {
+	f.linkTarget = t
 	f.linked = append(f.linked, sub+":"+id.Acct())
 	return nil
 }
@@ -150,4 +154,57 @@ func TestDBFlowSessionAndAccountPage(t *testing.T) {
 		t.Errorf("account after withdraw: %v %v", resp, err)
 	}
 	resp.Body.Close()
+}
+
+// Canonical host != server (Mastodon LOCAL_DOMAIN vs WEB_DOMAIN): the
+// target handed to DB mode carries Host=canonical and APIHost=server, so
+// api_host is stored; stateless keeps revoking against the server before
+// canonicalisation and derives sub/localpart from the canonical host.
+func TestCanonicalDifferentFromServer(t *testing.T) {
+	setup := func(e *env) {
+		e.p.Resolver = fakeResolver{host: "web.example"}
+		e.up.id = identity.Identity{Software: "mastodon", Host: "web.example", ID: "5",
+			Username: "Okin", Token: "upstream-token"}
+		e.p.Canonical = func(context.Context, Target, identity.Identity) (string, error) {
+			return "local.example", nil
+		}
+	}
+
+	// DB mode: target is settled at the canonical point.
+	e := newEnv(t)
+	setup(e)
+	fa := &fakeAuth{}
+	e.p.Auth, e.p.Accounts, e.p.Session = fa, fa, true
+	if u := e.login("@Okin@local.example"); u.Query().Get("code") == "" {
+		t.Fatalf("db login: %v", u)
+	}
+	if fa.loginTarget.Host != "local.example" || fa.loginTarget.APIHost != "web.example" {
+		t.Errorf("db target: %+v, want Host=local.example APIHost=web.example", fa.loginTarget)
+	}
+
+	// Stateless: revoke still goes to the server, claims are unchanged
+	// in shape — sub/localpart from the canonical host, username case kept.
+	e2 := newEnv(t)
+	setup(e2)
+	e2.p.Stateless = true
+	u := e2.login("@Okin@local.example")
+	if len(e2.up.revokeTargets) != 1 || e2.up.revokeTargets[0].APIHostOrHost() != "web.example" {
+		t.Errorf("stateless revoke target: %+v", e2.up.revokeTargets)
+	}
+	_, m := e2.exchange(tokenForm(u.Query().Get("code")))
+	req, _ := http.NewRequest("GET", e2.srv.URL+"/userinfo", nil)
+	req.Header.Set("Authorization", "Bearer "+m["access_token"].(string))
+	ur, err := http.DefaultClient.Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ub, _ := io.ReadAll(ur.Body)
+	ur.Body.Close()
+	wantSub := identity.Sub(e2.p.SubKey, "local.example", "5")
+	for _, want := range []string{`"sub":"` + wantSub + `"`, `"username":"okin=local.example"`,
+		`"nickname":"Okin"`, `"preferred_username":"Okin@local.example"`} {
+		if !strings.Contains(string(ub), want) {
+			t.Errorf("userinfo missing %s: %s", want, ub)
+		}
+	}
 }

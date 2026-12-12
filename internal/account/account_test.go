@@ -16,10 +16,11 @@ import (
 var ctx = context.Background()
 
 type env struct {
-	svc     *Service
-	st      *store.Store
-	revoked []string
-	subKey  []byte
+	svc           *Service
+	st            *store.Store
+	revoked       []string
+	revokeTargets []oidc.Target
+	subKey        []byte
 }
 
 func newEnv(t *testing.T, gc gate.Config) *env {
@@ -37,8 +38,9 @@ func newEnv(t *testing.T, gc gate.Config) *env {
 		Localpart: func(id identity.Identity) string {
 			return identity.Localpart(identity.DefaultLocalpart, id.Username, id.Host)
 		},
-		Revoke: func(_ context.Context, _ oidc.Target, token string) error {
+		Revoke: func(_ context.Context, t oidc.Target, token string) error {
 			e.revoked = append(e.revoked, token)
+			e.revokeTargets = append(e.revokeTargets, t)
 			return nil
 		},
 	}
@@ -213,5 +215,118 @@ func TestDeniedHostRefusedEvenExisting(t *testing.T) {
 	e := newEnv(t, gate.Config{Deny: []string{"bad.example"}})
 	if _, err := e.svc.Login(ctx, target("bad.example"), "miauth", id("bad.example", "1", "x", "t")); err == nil {
 		t.Error("denied host accepted")
+	}
+}
+
+// Mastodon with LOCAL_DOMAIN != WEB_DOMAIN: the account is stored under
+// the canonical domain, but api_host keeps the server the API lives on,
+// so liveness and revokes do not go to the bare domain.
+func TestAPIHostStoredForCanonicalDomain(t *testing.T) {
+	e := newEnv(t, gate.Config{})
+	// Precondition: canonical and API hosts really differ.
+	if "local.example" == "web.example" {
+		t.Fatal("precondition")
+	}
+	tgt := oidc.Target{Method: "mastodon", Host: "local.example", APIHost: "web.example"}
+	res, err := e.svc.Login(ctx, tgt, "mastodon", id("local.example", "1", "Okin", "tok1"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	a, _ := e.st.GetAccount(ctx, "local.example", "1", false)
+	if a == nil || a.Host != "local.example" || a.APIHost != "web.example" || a.Acct != "Okin@local.example" {
+		t.Fatalf("stored account: %+v", a)
+	}
+	// sub and localpart still derive from the canonical host, and the
+	// username keeps the upstream's case.
+	if want := identity.Sub(e.subKey, "local.example", "1"); res.Sub != want {
+		t.Errorf("sub %q, want %q", res.Sub, want)
+	}
+	if res.Localpart != "okin=local.example" || res.Identity.Username != "Okin" {
+		t.Errorf("localpart/username: %q %q", res.Localpart, res.Identity.Username)
+	}
+	// A target that still names the server in Host (no APIHost settled)
+	// is stored the same way.
+	res2, err := e.svc.Login(ctx, oidc.Target{Method: "mastodon", Host: "web2.example"},
+		"mastodon", id("local2.example", "2", "okin", "tok2"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	_ = res2
+	a2, _ := e.st.GetAccount(ctx, "local2.example", "2", false)
+	if a2 == nil || a2.APIHost != "web2.example" {
+		t.Fatalf("fallback stored account: %+v", a2)
+	}
+}
+
+// Rows stored before api_host was recorded repair themselves on the next
+// login, and that login's old-token revoke already goes to the API host.
+func TestAPIHostSelfHealsOnRelogin(t *testing.T) {
+	e := newEnv(t, gate.Config{})
+	// Pre-fix row: canonical host only, api_host empty.
+	if _, err := e.svc.Login(ctx, oidc.Target{Method: "mastodon", Host: "local.example"},
+		"mastodon", id("local.example", "1", "okin", "tok1")); err != nil {
+		t.Fatal(err)
+	}
+	a, _ := e.st.GetAccount(ctx, "local.example", "1", false)
+	if a == nil || a.APIHost != "" {
+		t.Fatalf("precondition stored account: %+v", a)
+	}
+	tgt := oidc.Target{Method: "mastodon", Host: "local.example", APIHost: "web.example"}
+	if _, err := e.svc.Login(ctx, tgt, "mastodon", id("local.example", "1", "okin", "tok2")); err != nil {
+		t.Fatal(err)
+	}
+	a, _ = e.st.GetAccount(ctx, "local.example", "1", false)
+	if a == nil || a.APIHost != "web.example" {
+		t.Fatalf("after re-login: %+v", a)
+	}
+	if len(e.revokeTargets) != 1 || e.revokeTargets[0].APIHostOrHost() != "web.example" {
+		t.Errorf("old-token revoke target: %+v", e.revokeTargets)
+	}
+}
+
+// Acct case folding at login: a case variant with a new internal ID is
+// refused; the same account with changed username case logs in as itself.
+func TestAcctCaseFoldLogin(t *testing.T) {
+	e := newEnv(t, gate.Config{})
+	res, err := e.svc.Login(ctx, target("mi.example"), "miauth", id("mi.example", "1", "Okin", "tok1"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := e.svc.Login(ctx, target("mi.example"), "miauth", id("mi.example", "99", "okin", "tokx")); err == nil {
+		t.Error("case-variant acct with different internal id accepted")
+	}
+	res2, err := e.svc.Login(ctx, target("mi.example"), "miauth", id("mi.example", "1", "okin", "tok2"))
+	if err != nil {
+		t.Fatalf("same account, changed case: %v", err)
+	}
+	if res2.Sub != res.Sub || res2.Localpart != res.Localpart {
+		t.Errorf("identity moved: %+v vs %+v", res2, res)
+	}
+}
+
+// Two usernames that character replacement folds onto one localpart get
+// distinct Matrix localparts; the first person's never moves.
+func TestLocalpartCollisionLogin(t *testing.T) {
+	e := newEnv(t, gate.Config{})
+	// Precondition: the pair really collides after replacement.
+	la := identity.Localpart(identity.DefaultLocalpart, "a:b", "h.example")
+	lb := identity.Localpart(identity.DefaultLocalpart, "a_b", "h.example")
+	if la != lb {
+		t.Fatalf("precondition: %q vs %q", la, lb)
+	}
+	res1, err := e.svc.Login(ctx, target("h.example"), "miauth", id("h.example", "1", "a:b", "t1"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	res2, err := e.svc.Login(ctx, target("h.example"), "miauth", id("h.example", "2", "a_b", "t2"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if res1.Localpart != la || res2.Localpart != la+"-2" || res1.Sub == res2.Sub {
+		t.Errorf("localparts: %q %q", res1.Localpart, res2.Localpart)
+	}
+	res1b, err := e.svc.Login(ctx, target("h.example"), "miauth", id("h.example", "1", "a:b", "t1b"))
+	if err != nil || res1b.Localpart != la {
+		t.Errorf("first localpart moved: %q %v", res1b.Localpart, err)
 	}
 }

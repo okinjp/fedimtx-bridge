@@ -36,12 +36,29 @@ type Service struct {
 	MatrixProtect []string
 }
 
+// apiHostOf is where the API for this account lives, or "" when it is the
+// canonical host itself. The provider settles it when the canonical host
+// is determined (Mastodon LOCAL_DOMAIN vs WEB_DOMAIN); the fallback here
+// covers a target that still names the server in Host.
+func apiHostOf(t oidc.Target, canonicalHost string) string {
+	if t.APIHost != "" {
+		if t.APIHost == canonicalHost {
+			return ""
+		}
+		return t.APIHost
+	}
+	if t.Host != "" && t.Host != canonicalHost {
+		return t.Host
+	}
+	return ""
+}
+
 func (s *Service) accountFrom(t oidc.Target, method string, id identity.Identity) store.Account {
 	prof := id
 	prof.Token = ""
 	return store.Account{
 		Host: id.Host, ID: id.ID, Acct: id.Acct(), Username: id.Username,
-		Software: id.Software, Method: method, APIHost: t.APIHost,
+		Software: id.Software, Method: method, APIHost: apiHostOf(t, id.Host),
 		AuthURL: t.AuthURL, TokenURL: t.TokenURL, Profile: prof, Token: id.Token,
 	}
 }
@@ -50,9 +67,15 @@ func targetOf(a store.Account) oidc.Target {
 	return oidc.Target{Method: a.Method, Host: a.Host, APIHost: a.APIHost, AuthURL: a.AuthURL, TokenURL: a.TokenURL}
 }
 
-func (s *Service) revokeOld(ctx context.Context, old store.Account, newToken string) {
+// revokeOld gives a stored token back. apiHost, when known from the login
+// that just happened, repairs rows stored before api_host was recorded:
+// the old token lives on the API host, not the canonical domain.
+func (s *Service) revokeOld(ctx context.Context, old store.Account, newToken, apiHost string) {
 	if old.Token == "" || old.Token == newToken || s.Revoke == nil {
 		return
+	}
+	if old.APIHost == "" {
+		old.APIHost = apiHost
 	}
 	if err := s.Revoke(ctx, targetOf(old), old.Token); err != nil {
 		slog.Warn("upstream revoke of previous token failed", "acct", old.Acct, "err", err)
@@ -60,8 +83,8 @@ func (s *Service) revokeOld(ctx context.Context, old store.Account, newToken str
 	}
 }
 
-// acctConflict checks spec 4: a known acct with a different internal ID is
-// a different person (domain re-registration). Refuse and tell the admin
+// acctConflict checks spec 4: a known acct (letter case folded) with a
+// different internal ID is a different person (domain re-registration). Refuse and tell the admin
 // through the log and audit trail.
 func (s *Service) acctConflict(ctx context.Context, id identity.Identity) error {
 	known, err := s.Store.AccountByAcct(ctx, id.Acct())
@@ -106,7 +129,7 @@ func (s *Service) loginExisting(ctx context.Context, t oidc.Target, method strin
 	if _, err := s.Store.RefreshLogin(ctx, s.accountFrom(t, method, id)); err != nil {
 		return oidc.AuthResult{}, err
 	}
-	s.revokeOld(ctx, existing, id.Token)
+	s.revokeOld(ctx, existing, id.Token, apiHostOf(t, id.Host))
 	_ = s.Store.Audit(ctx, "login", person.Sub, id.Acct(), "")
 	if err := s.RecomputeState(ctx, person.Sub); err != nil {
 		return oidc.AuthResult{}, err
@@ -153,15 +176,23 @@ func (s *Service) loginNew(ctx context.Context, t oidc.Target, method string, id
 		return oidc.AuthResult{}, err
 	}
 	person := store.Person{Sub: sub, Localpart: s.Localpart(id)}
-	if err := s.Store.CreatePerson(ctx, person, s.accountFrom(t, method, id)); err != nil {
+	localpart, err := s.Store.CreatePerson(ctx, person, s.accountFrom(t, method, id))
+	if err != nil {
 		if errors.Is(err, store.ErrAcctConflict) || errors.Is(err, store.ErrAccountTaken) {
 			return oidc.AuthResult{}, &oidc.UserError{Msg: "このアカウントではログインできません。管理者にお問い合わせください。"}
 		}
 		return oidc.AuthResult{}, err
 	}
+	if localpart != person.Localpart {
+		// Another person already held the templated localpart; the
+		// store appended a suffix so the two do not share a Matrix
+		// account (spec 11).
+		slog.Info("localpart collision; suffixed", "acct", id.Acct(),
+			"wanted", person.Localpart, "localpart", localpart)
+	}
 	_ = s.Store.Audit(ctx, "person_created", sub, id.Acct(), "")
 	_ = s.Store.Audit(ctx, "login", sub, id.Acct(), "")
-	return oidc.AuthResult{Sub: sub, Identity: id, Localpart: person.Localpart}, nil
+	return oidc.AuthResult{Sub: sub, Identity: id, Localpart: localpart}, nil
 }
 
 // primaryIdentity is the identity claims are made from: the primary
@@ -212,7 +243,7 @@ func (s *Service) Link(ctx context.Context, sub string, t oidc.Target, method st
 		return err
 	}
 	if existing != nil {
-		s.revokeOld(ctx, *existing, id.Token)
+		s.revokeOld(ctx, *existing, id.Token, apiHostOf(t, id.Host))
 	}
 	_ = s.Store.Audit(ctx, "link", sub, id.Acct(), "")
 	return s.RecomputeState(ctx, sub)
@@ -255,7 +286,7 @@ func (s *Service) Unlink(ctx context.Context, sub, host, id string) error {
 		}
 		return err
 	}
-	s.revokeOld(ctx, *existing, "")
+	s.revokeOld(ctx, *existing, "", "")
 	_ = s.Store.Audit(ctx, "unlink", sub, existing.Acct, "")
 	return s.RecomputeState(ctx, sub)
 }
@@ -283,7 +314,7 @@ func (s *Service) Withdraw(ctx context.Context, sub string) error {
 		return err
 	}
 	for _, a := range accts {
-		s.revokeOld(ctx, a, "")
+		s.revokeOld(ctx, a, "", "")
 	}
 	if person != nil && person.MatrixLocked && s.Matrix != nil {
 		if userID := s.matrixUserID(*person); userID != "" {

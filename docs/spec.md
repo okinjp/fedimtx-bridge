@@ -1,6 +1,6 @@
-# Fediverse OIDC ブリッジ 仕様書 v1.4
+# Fediverse OIDC ブリッジ 仕様書 v1.5
 
-2026-12-11 確定版(v1.2: Misskey・Mastodon・Tuwunel 2.1.0 のソース確認と上流トークン revoke 方針を反映。v1.3: stateless の関門と正規ホストの検証を追記。v1.4: 2026-12-12、M6 実装に合わせて on_dead の設定形・対象アカウントの決め方・管理 CLI を追記)。経緯と実測の記録は fedi-oidc-bridge.md(追記ログ)にある。
+2026-12-11 確定版(v1.2: Misskey・Mastodon・Tuwunel 2.1.0 のソース確認と上流トークン revoke 方針を反映。v1.3: stateless の関門と正規ホストの検証を追記。v1.4: 2026-12-12、M6 実装に合わせて on_dead の設定形・対象アカウントの決め方・管理 CLI を追記。v1.5: 2026-12-12、正規ホストと API ホストの分離保存、acct の大小文字を畳んだ判定、localpart の一意化を追記)。経緯と実測の記録は fedi-oidc-bridge.md(追記ログ)にある。
 
 ## 1. 目的と範囲
 - Misskey・Mastodon 系のアカウントで本人確認し、下流には普通の OpenID Connect Provider(OP)として見せる
@@ -39,7 +39,9 @@
 - 正規ホストは WebFinger の subject のホスト(Mastodon の LOCAL_DOMAIN 側)。小文字化と punycode 化
   - ログイン後にサーバーの WebFinger で subject を引き、サーバーと違うドメインなら、そのドメインの WebFinger がこのサーバーを指すことを確かめる(往復しなければ拒否。他ドメインの名乗りを防ぐ)。Misskey はサーバーのホスト
   - 一時的な失敗(429・5xx・接続失敗)ではサーバーのホストに逃がさずログインを断る(同じ人に別の sub ができるため)
-- ログイン時に acct が一致しても内部 ID が違えば別人として拒否し、管理者に通知(ドメイン再取得による乗っ取り対策)
+- ログイン時に acct が一致しても内部 ID が違えば別人として拒否し、管理者に通知(ドメイン再取得による乗っ取り対策)。acct の判定は英字の大小文字を畳んで行う(`Okin@host` と `okin@host` は同じ acct)。保存する acct・username の表記自体は上流のまま変えない
+- DB モードでは、正規ホストと API のあるホスト(Mastodon の WEB_DOMAIN 側)を分けて保存する(`upstream_accounts.api_host`、同じなら空)。正規ホストが確定する時点で確定させ、生存確認と上流トークンの revoke は API ホスト宛てに行う。stateless の revoke は正規ホスト確定より前にサーバー宛てに行うので、この分離の影響を受けない
+  - 移行注意: api_host を記録していなかった頃の行は、次回のログインで上書きされて直る(そのログインでの旧トークン revoke も API ホスト宛てになる)。直るまでは生存確認が正規ドメイン宛てになり、届かない場合は保留から猶予期間後に死亡扱いになりうる。on_dead(lock・logout)を有効化するのは、対象者全員が一度再ログインしてからにすること
 
 ### sub
 - 人単位の不透明 ID。新しい人を作る時の sub = HMAC(sub 用の鍵, 正規ホスト | 上流内部 ID) を、その人の最初のアカウントから作る
@@ -187,6 +189,7 @@ unique_id_fallbacks = false
 - 既定テンプレートは `{user}={host}`(例 @okin_p=mi.okin-jp.net:fediu.casa)
 - ホストごとにテンプレートを変えられる。素の `{user}` は1ホストまで(起動時に検査)
 - テンプレートの変更は新規作成にだけ効く。小文字化し、Matrix で使えない文字は置き換える
+- DB モードでは localpart は人ごとに一意。置き換えで別の人の localpart と衝突したら、拒否せず `-2`、`-3`、… と接尾辞を付けて一意になるまで進める(既に `-2` で終わる localpart があれば飛ばす)。一度決まった localpart は変わらない。stateless は保存が無いので接尾辞は付かない
 
 ### 既存 Matrix アカウントとの紐づけ
 - `!admin query oauth associate fedi-bridge @user:fediu.casa --claim sub=<sub>`(承認は24時間・メモリ保持・1回の利用で消費)
@@ -196,8 +199,9 @@ unique_id_fallbacks = false
 
 ## 12. 保存データ
 ### DB(sqlite / postgres)
-- persons: sub、作成日時、状態、primary、対象 Matrix ユーザー ID(任意)、ブリッジが掛けたロックと logout の記録(9章)
-- upstream_accounts: (正規ホスト, 内部 ID) 一意、person、acct、暗号化トークン、生存確認の列(最終成功、失敗回数、猶予開始、死亡フラグ)
+- persons: sub、作成日時、状態、localpart(一意)、primary、対象 Matrix ユーザー ID(任意)、ブリッジが掛けたロックと logout の記録(9章)
+- upstream_accounts: (正規ホスト, 内部 ID) 一意、person、acct(大小文字を畳んで一意)、API ホスト(4章)、暗号化トークン、生存確認の列(最終成功、失敗回数、猶予開始、死亡フラグ)
+- マイグレーションで一意制約を足すとき、既存データに重複(localpart の重複、大小文字だけ違う acct)がある場合は、どちらを残すか勝手に決めず、重複の内容を示して起動を止める。データは変更されず、版も進まない。管理者が手で重複を解消してから再起動すると進む
 - mastodon_apps: ホスト、client_id、secret(消えても再登録できるキャッシュ)
 - 保留ホスト(濫用対策の自動保留)
 

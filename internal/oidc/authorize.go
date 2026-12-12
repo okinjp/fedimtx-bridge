@@ -262,7 +262,21 @@ func (p *Provider) callback(w http.ResponseWriter, r *http.Request) {
 			p.page(w, http.StatusBadGateway, pageData{Error: userMessage(err, "アカウントのドメインを確認できませんでした。")})
 			return
 		}
+		// Settle the target here, the one place the canonical host is
+		// known: Host becomes the canonical domain (LOCAL_DOMAIN) and
+		// APIHost keeps the server the API actually lives on
+		// (WEB_DOMAIN), so DB modes store api_host and later liveness
+		// checks and token revokes go to the API, not the bare domain.
+		// Stateless already revoked above with the pre-canonical
+		// target, and sub/localpart derive from id.Host either way.
+		server := f.Target.APIHostOrHost()
 		id.Host = h
+		f.Target.Host = h
+		if strings.EqualFold(server, h) {
+			f.Target.APIHost = ""
+		} else {
+			f.Target.APIHost = strings.ToLower(server)
+		}
 	}
 	if f.LinkSub != "" {
 		// Account linking (spec 5): the session must still be the same

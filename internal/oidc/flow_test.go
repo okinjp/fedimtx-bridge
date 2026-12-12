@@ -39,15 +39,17 @@ func challenge(v string) string {
 
 // fakeUpstream sends the browser straight back to the callback.
 type fakeUpstream struct {
-	id        identity.Identity
-	deny      bool
-	failed    error
-	revoked   []string
-	revokeErr error
+	id            identity.Identity
+	deny          bool
+	failed        error
+	revoked       []string
+	revokeTargets []Target
+	revokeErr     error
 }
 
-func (f *fakeUpstream) Revoke(_ context.Context, _ Target, tok string) error {
+func (f *fakeUpstream) Revoke(_ context.Context, t Target, tok string) error {
 	f.revoked = append(f.revoked, tok)
+	f.revokeTargets = append(f.revokeTargets, t)
 	return f.revokeErr
 }
 
@@ -68,13 +70,17 @@ func (f *fakeUpstream) Finish(_ context.Context, r *http.Request, t Target, cb s
 	return f.id, nil
 }
 
-type fakeResolver struct{}
+type fakeResolver struct{ host string }
 
-func (fakeResolver) Resolve(_ context.Context, in string) (Target, error) {
+func (f fakeResolver) Resolve(_ context.Context, in string) (Target, error) {
 	if !strings.Contains(in, "@") {
 		return Target{}, &UserError{Msg: "見つかりません"}
 	}
-	return Target{Method: "miauth", Host: "mi.example"}, nil
+	host := f.host
+	if host == "" {
+		host = "mi.example"
+	}
+	return Target{Method: "miauth", Host: host}, nil
 }
 
 type env struct {

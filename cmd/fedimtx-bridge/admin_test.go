@@ -33,7 +33,7 @@ func seedAdmin(t *testing.T) string {
 		Software: "misskey", Method: "miauth", Token: "tok",
 		Profile: identity.Identity{Software: "misskey", Host: "mi.example", ID: "1", Username: "okin"},
 	}
-	if err := st.CreatePerson(context.Background(), p, a); err != nil {
+	if _, err := st.CreatePerson(context.Background(), p, a); err != nil {
 		t.Fatal(err)
 	}
 	if err := st.HoldHost(context.Background(), "spam.example", "rate"); err != nil {

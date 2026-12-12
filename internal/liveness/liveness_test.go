@@ -236,7 +236,7 @@ func TestRunOnceRecordsDeathAndState(t *testing.T) {
 		Software: "misskey", Method: "miauth", Token: "tok",
 		Profile: identity.Identity{Software: "misskey", Host: "mi.example", ID: "1", Username: "okin"},
 	}
-	if err := st.CreatePerson(ctx, store.Person{Sub: "s1", Localpart: "okin=mi.example"}, a); err != nil {
+	if _, err := st.CreatePerson(ctx, store.Person{Sub: "s1", Localpart: "okin=mi.example"}, a); err != nil {
 		t.Fatal(err)
 	}
 	srv := httptest.NewServer(http.HandlerFunc(fakeUpstream{map[string]struct {

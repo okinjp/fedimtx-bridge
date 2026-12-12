@@ -2,6 +2,7 @@ package store
 
 import (
 	"context"
+	"database/sql"
 	"errors"
 	"os"
 	"path/filepath"
@@ -37,7 +38,7 @@ func acct(host, id, user, token string) Account {
 func TestCreateAndReadBack(t *testing.T) {
 	s := testStore(t)
 	p := Person{Sub: "sub1", Localpart: "okin=mi.example"}
-	if err := s.CreatePerson(ctx, p, acct("mi.example", "1", "okin", "tok-secret")); err != nil {
+	if _, err := s.CreatePerson(ctx, p, acct("mi.example", "1", "okin", "tok-secret")); err != nil {
 		t.Fatal(err)
 	}
 	got, err := s.GetPerson(ctx, "sub1")
@@ -72,10 +73,10 @@ func mustPath(t *testing.T, s *Store) string {
 
 func TestBundleRules(t *testing.T) {
 	s := testStore(t)
-	if err := s.CreatePerson(ctx, Person{Sub: "s1", Localpart: "a=h1"}, acct("h1", "1", "a", "t1")); err != nil {
+	if _, err := s.CreatePerson(ctx, Person{Sub: "s1", Localpart: "a=h1"}, acct("h1", "1", "a", "t1")); err != nil {
 		t.Fatal(err)
 	}
-	if err := s.CreatePerson(ctx, Person{Sub: "s2", Localpart: "b=h2"}, acct("h2", "2", "b", "t2")); err != nil {
+	if _, err := s.CreatePerson(ctx, Person{Sub: "s2", Localpart: "b=h2"}, acct("h2", "2", "b", "t2")); err != nil {
 		t.Fatal(err)
 	}
 	// One upstream account belongs to one person.
@@ -86,7 +87,7 @@ func TestBundleRules(t *testing.T) {
 	if _, err := s.LinkAccount(ctx, "s2", acct("h1", "99", "a", "tx")); !errors.Is(err, ErrAcctConflict) {
 		t.Errorf("acct conflict: %v", err)
 	}
-	if err := s.CreatePerson(ctx, Person{Sub: "s3", Localpart: "a=h1"}, acct("h1", "99", "a", "tx")); !errors.Is(err, ErrAcctConflict) {
+	if _, err := s.CreatePerson(ctx, Person{Sub: "s3", Localpart: "a=h1"}, acct("h1", "99", "a", "tx")); !errors.Is(err, ErrAcctConflict) {
 		t.Errorf("create with acct conflict: %v", err)
 	}
 	// Link a second account, move primary, localpart stays.
@@ -122,7 +123,7 @@ func TestBundleRules(t *testing.T) {
 
 func TestRefreshLoginRotatesToken(t *testing.T) {
 	s := testStore(t)
-	if err := s.CreatePerson(ctx, Person{Sub: "s1", Localpart: "a=h"}, acct("h", "1", "a", "old")); err != nil {
+	if _, err := s.CreatePerson(ctx, Person{Sub: "s1", Localpart: "a=h"}, acct("h", "1", "a", "old")); err != nil {
 		t.Fatal(err)
 	}
 	// Mark dead, then a login clears it and hands back the old token.
@@ -196,7 +197,7 @@ func TestClaimDueAndApplyCheck(t *testing.T) {
 	s := testStore(t)
 	now := time.Date(2027, 1, 10, 0, 0, 0, 0, time.UTC)
 	s.WithClock(func() time.Time { return now })
-	if err := s.CreatePerson(ctx, Person{Sub: "s1", Localpart: "a=h"}, acct("h", "1", "a", "tok")); err != nil {
+	if _, err := s.CreatePerson(ctx, Person{Sub: "s1", Localpart: "a=h"}, acct("h", "1", "a", "tok")); err != nil {
 		t.Fatal(err)
 	}
 	// Fresh login: not due.
@@ -235,7 +236,7 @@ func TestClaimDueAndApplyCheck(t *testing.T) {
 
 func TestDeletePersonReturnsTokens(t *testing.T) {
 	s := testStore(t)
-	if err := s.CreatePerson(ctx, Person{Sub: "s1", Localpart: "a=h"}, acct("h", "1", "a", "t1")); err != nil {
+	if _, err := s.CreatePerson(ctx, Person{Sub: "s1", Localpart: "a=h"}, acct("h", "1", "a", "t1")); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := s.LinkAccount(ctx, "s1", acct("h2", "2", "a", "t2")); err != nil {
@@ -272,7 +273,7 @@ func TestPostgres(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	if err := s.CreatePerson(ctx, Person{Sub: "s1", Localpart: "a=h"}, acct("h", "1", "a", "tok")); err != nil {
+	if _, err := s.CreatePerson(ctx, Person{Sub: "s1", Localpart: "a=h"}, acct("h", "1", "a", "tok")); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := s.LinkAccount(ctx, "s1", acct("h2", "2", "a", "tok2")); err != nil {
@@ -306,6 +307,19 @@ func TestPostgres(t *testing.T) {
 	if _, err := s.DeletePerson(ctx, "s1"); err != nil {
 		t.Fatal(err)
 	}
+	// Localpart collision suffix and acct case folding hold on postgres too.
+	lp, err := s.CreatePerson(ctx, Person{Sub: "p1", Localpart: "a_b=h"}, acct("h", "1", "Okin", "t1"))
+	if err != nil || lp != "a_b=h" {
+		t.Fatalf("pg first: %q %v", lp, err)
+	}
+	lp, err = s.CreatePerson(ctx, Person{Sub: "p2", Localpart: "a_b=h"}, acct("h", "2", "a_b", "t2"))
+	if err != nil || lp != "a_b=h-2" {
+		t.Fatalf("pg collision: %q %v", lp, err)
+	}
+	if _, err := s.CreatePerson(ctx, Person{Sub: "p3", Localpart: "z=h"},
+		acct("h", "99", "okin", "tx")); !errors.Is(err, ErrAcctConflict) {
+		t.Errorf("pg case-variant acct: %v", err)
+	}
 	// Reopen: migration is idempotent.
 	s2, err := OpenPostgres(ctx, dsn, key)
 	if err != nil {
@@ -316,7 +330,7 @@ func TestPostgres(t *testing.T) {
 
 func TestMatrixStateAndFoldLookup(t *testing.T) {
 	s := testStore(t)
-	if err := s.CreatePerson(ctx, Person{Sub: "s1", Localpart: "okin=mi.example"},
+	if _, err := s.CreatePerson(ctx, Person{Sub: "s1", Localpart: "okin=mi.example"},
 		acct("mi.example", "1", "Okin", "t1")); err != nil {
 		t.Fatal(err)
 	}
@@ -360,12 +374,15 @@ func TestMigrateFromV1(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := s.CreatePerson(ctx, Person{Sub: "s1", Localpart: "a=h"},
+	if _, err := s.CreatePerson(ctx, Person{Sub: "s1", Localpart: "a=h"},
 		acct("h", "1", "a", "t1")); err != nil {
 		t.Fatal(err)
 	}
 	// Roll the schema back to v1 by hand, as an M5 database would look.
 	for _, q := range []string{
+		`DROP INDEX persons_localpart`,
+		`DROP INDEX upstream_accounts_acct`,
+		`CREATE UNIQUE INDEX upstream_accounts_acct ON upstream_accounts(acct)`,
 		`ALTER TABLE persons DROP COLUMN matrix_user_id`,
 		`ALTER TABLE persons DROP COLUMN matrix_locked`,
 		`ALTER TABLE persons DROP COLUMN matrix_locked_at`,
@@ -389,5 +406,178 @@ func TestMigrateFromV1(t *testing.T) {
 	var v int
 	if err := s2.db.QueryRow(`SELECT version FROM schema_meta`).Scan(&v); err != nil || v != schemaVersion {
 		t.Errorf("schema version %d %v", v, err)
+	}
+}
+
+// The templated localpart can fold two different usernames onto one value
+// (character replacement); the second person must get a suffix, not the
+// same Matrix account and not a refusal.
+func TestLocalpartCollisionSuffix(t *testing.T) {
+	s := testStore(t)
+	// Precondition: replacement really does collide this pair.
+	a := identity.Localpart(identity.DefaultLocalpart, "a:b", "h.example")
+	b := identity.Localpart(identity.DefaultLocalpart, "a_b", "h.example")
+	if a != b {
+		t.Fatalf("precondition: %q vs %q do not collide", a, b)
+	}
+	lp, err := s.CreatePerson(ctx, Person{Sub: "s1", Localpart: a}, acct("h.example", "1", "a:b", "t1"))
+	if err != nil || lp != a {
+		t.Fatalf("first: %q %v", lp, err)
+	}
+	lp, err = s.CreatePerson(ctx, Person{Sub: "s2", Localpart: b}, acct("h.example", "2", "a_b", "t2"))
+	if err != nil || lp != a+"-2" {
+		t.Fatalf("second: %q %v, want %q", lp, err, a+"-2")
+	}
+	// A third collision keeps counting past the taken suffix.
+	lp, err = s.CreatePerson(ctx, Person{Sub: "s3", Localpart: a}, acct("h.example", "3", "a?b", "t3"))
+	if err != nil || lp != a+"-3" {
+		t.Fatalf("third: %q %v, want %q", lp, err, a+"-3")
+	}
+	// A natural localpart that already ends in -2 is skipped over.
+	if _, err := s.CreatePerson(ctx, Person{Sub: "s4", Localpart: "x=h-2"}, acct("h", "4", "x2", "t4")); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.CreatePerson(ctx, Person{Sub: "s5", Localpart: "x=h"}, acct("h", "5", "x", "t5")); err != nil {
+		t.Fatal(err)
+	}
+	lp, err = s.CreatePerson(ctx, Person{Sub: "s6", Localpart: "x=h"}, acct("h2", "6", "x", "t6"))
+	if err != nil || lp != "x=h-3" {
+		t.Fatalf("past natural -2: %q %v, want x=h-3", lp, err)
+	}
+	// Stored values are the returned ones, and all distinct.
+	seen := map[string]string{}
+	persons, err := s.ListPersons(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, p := range persons {
+		if prev, dup := seen[p.Localpart]; dup {
+			t.Errorf("localpart %q shared by %s and %s", p.Localpart, prev, p.Sub)
+		}
+		seen[p.Localpart] = p.Sub
+	}
+	if p, _ := s.GetPerson(ctx, "s2"); p == nil || p.Localpart != a+"-2" {
+		t.Errorf("stored s2: %+v", p)
+	}
+	// The unique index itself refuses a direct duplicate.
+	if _, err := s.db.Exec(`INSERT INTO persons (sub, created_at, state, localpart, primary_host, primary_id)
+		VALUES ('sx', 0, 'active', ?, 'h', '9')`, a); err == nil {
+		t.Error("duplicate localpart insert accepted; unique index missing")
+	}
+}
+
+// Acct identity folds letter case: a case variant with a different
+// internal ID is a conflict, while the same account may change its case.
+func TestAcctCaseFold(t *testing.T) {
+	s := testStore(t)
+	if _, err := s.CreatePerson(ctx, Person{Sub: "s1", Localpart: "okin=mi.example"},
+		acct("mi.example", "1", "Okin", "t1")); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.CreatePerson(ctx, Person{Sub: "s2", Localpart: "other=h"},
+		acct("h", "2", "other", "t2")); err != nil {
+		t.Fatal(err)
+	}
+	// Lookup folds; the stored form keeps the upstream's case.
+	got, err := s.AccountByAcct(ctx, "OKIN@MI.EXAMPLE")
+	if err != nil || got == nil || got.ID != "1" || got.Acct != "Okin@mi.example" {
+		t.Fatalf("fold lookup: %+v %v", got, err)
+	}
+	// Same acct in another case, different internal ID: conflict, both
+	// when linking and when creating.
+	if _, err := s.LinkAccount(ctx, "s2", acct("mi.example", "99", "okin", "tx")); !errors.Is(err, ErrAcctConflict) {
+		t.Errorf("link case-variant acct: %v", err)
+	}
+	if _, err := s.CreatePerson(ctx, Person{Sub: "s3", Localpart: "okin2=mi.example"},
+		acct("mi.example", "99", "OKIN", "tx")); !errors.Is(err, ErrAcctConflict) {
+		t.Errorf("create case-variant acct: %v", err)
+	}
+	// The unique index itself refuses a case-variant duplicate.
+	if _, err := s.db.Exec(`INSERT INTO upstream_accounts
+		(host, upstream_id, person_sub, acct, username, software, method, profile, created_at)
+		VALUES ('mi.example', '77', 's2', 'okin@mi.example', 'okin', 'misskey', 'miauth', '{}', 0)`); err == nil {
+		t.Error("case-variant acct insert accepted; lower(acct) unique index missing")
+	}
+	// The same account logging in with changed case refreshes in place.
+	if _, err := s.RefreshLogin(ctx, acct("mi.example", "1", "okin", "t1b")); err != nil {
+		t.Fatalf("refresh with changed case: %v", err)
+	}
+	got, _ = s.AccountByAcct(ctx, "Okin@mi.example")
+	if got == nil || got.Acct != "okin@mi.example" || got.ID != "1" {
+		t.Errorf("after case change: %+v", got)
+	}
+}
+
+// A v2 database holding duplicates must not migrate by guessing: opening
+// fails, names the duplicates, and leaves the version at 2. Once an admin
+// resolves them by hand, the same database migrates.
+func TestMigrateV3DuplicatesRefused(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "bridge.db")
+	key := make([]byte, 32)
+	s, err := OpenSQLite(ctx, path, key)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.CreatePerson(ctx, Person{Sub: "s1", Localpart: "okin=mi.example"},
+		acct("mi.example", "1", "Okin", "t1")); err != nil {
+		t.Fatal(err)
+	}
+	// Roll back to the v2 shape, then plant the duplicates v2 allowed:
+	// a shared localpart and an acct differing only in case.
+	for _, q := range []string{
+		`DROP INDEX persons_localpart`,
+		`DROP INDEX upstream_accounts_acct`,
+		`CREATE UNIQUE INDEX upstream_accounts_acct ON upstream_accounts(acct)`,
+		`INSERT INTO persons (sub, created_at, state, localpart, primary_host, primary_id)
+			VALUES ('s2', 0, 'active', 'okin=mi.example', 'mi.example', '99')`,
+		`INSERT INTO upstream_accounts
+			(host, upstream_id, person_sub, acct, username, software, method, profile, created_at)
+			VALUES ('mi.example', '99', 's2', 'okin@mi.example', 'okin', 'misskey', 'miauth', '{}', 0)`,
+		`UPDATE schema_meta SET version = 2`,
+	} {
+		if _, err := s.db.Exec(q); err != nil {
+			t.Fatal(err)
+		}
+	}
+	s.Close()
+
+	if _, err := OpenSQLite(ctx, path, key); err == nil ||
+		!strings.Contains(err.Error(), "okin@mi.example") ||
+		!strings.Contains(err.Error(), "okin=mi.example") {
+		t.Fatalf("duplicate migration: %v", err)
+	}
+	// Nothing changed: version is still 2 and both rows remain.
+	s, err = OpenSQLite(ctx, path, key)
+	if err == nil {
+		s.Close()
+		t.Fatal("second open migrated over duplicates")
+	}
+	// Resolve by hand (drop the duplicate person) over a direct
+	// connection, as an admin would, then it migrates.
+	db, err := sql.Open("sqlite", "file:"+path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.Exec(`DELETE FROM upstream_accounts WHERE upstream_id = '99'`); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.Exec(`DELETE FROM persons WHERE sub = 's2'`); err != nil {
+		t.Fatal(err)
+	}
+	var v int
+	if err := db.QueryRow(`SELECT version FROM schema_meta`).Scan(&v); err != nil || v != 2 {
+		t.Errorf("version after refused migration: %d %v, want 2", v, err)
+	}
+	db.Close()
+	s, err = OpenSQLite(ctx, path, key)
+	if err != nil {
+		t.Fatalf("migrate after manual fix: %v", err)
+	}
+	defer s.Close()
+	if err := s.db.QueryRow(`SELECT version FROM schema_meta`).Scan(&v); err != nil || v != schemaVersion {
+		t.Errorf("schema version %d %v", v, err)
+	}
+	if p, _ := s.GetPerson(ctx, "s1"); p == nil || p.Localpart != "okin=mi.example" {
+		t.Errorf("surviving person: %+v", p)
 	}
 }
