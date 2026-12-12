@@ -107,7 +107,7 @@ func open(ctx context.Context, db *sql.DB, d Dialect, key []byte) (*Store, error
 }
 
 // schemaVersion is bumped when a migration is added below.
-const schemaVersion = 4
+const schemaVersion = 5
 
 // PersonTombstoneRetention is how long a withdrawal tombstone is kept
 // (spec 5). It must outlast the 30-day bridge session, so a session
@@ -187,6 +187,12 @@ CREATE TABLE IF NOT EXISTS person_tombstones (
 	sub TEXT PRIMARY KEY,
 	session_gen INTEGER NOT NULL,
 	withdrawn_at INTEGER NOT NULL
+);
+`, `
+CREATE TABLE IF NOT EXISTS unlinked_accounts (
+	account_hash TEXT PRIMARY KEY,
+	former_sub TEXT NOT NULL,
+	unlinked_at INTEGER NOT NULL
 );
 `}
 
@@ -852,8 +858,12 @@ func (s *Store) refreshAccount(ctx context.Context, tx *sql.Tx, a Account) error
 
 // Unlink removes one account (spec 5). The last one stays. When the
 // primary goes, the oldest remaining account becomes primary; the stored
-// localpart does not move.
-func (s *Store) Unlink(ctx context.Context, sub, host, id string) error {
+// localpart does not move. When tombstoneHash is non-empty, the
+// unlink-cooldown tombstone (spec 6) is written in the same
+// transaction, so there is no window where the account is unlinked but
+// the cooldown does not yet apply. Empty means the cooldown is
+// disabled and nothing is kept.
+func (s *Store) Unlink(ctx context.Context, sub, host, id, tombstoneHash string) error {
 	tx, err := s.db.BeginTx(ctx, nil)
 	if err != nil {
 		return err
@@ -901,7 +911,59 @@ func (s *Store) Unlink(ctx context.Context, sub, host, id string) error {
 		rest[0].host, rest[0].id, sub, host, id); err != nil {
 		return err
 	}
+	if tombstoneHash != "" {
+		if _, err := tx.ExecContext(ctx, s.q(`DELETE FROM unlinked_accounts WHERE account_hash = ?`),
+			tombstoneHash); err != nil {
+			return err
+		}
+		if _, err := tx.ExecContext(ctx, s.q(`INSERT INTO unlinked_accounts (account_hash, former_sub, unlinked_at)
+			VALUES (?, ?, ?)`), tombstoneHash, sub, unix(s.now())); err != nil {
+			return err
+		}
+	}
 	return tx.Commit()
+}
+
+// UnlinkedTombstone is the cooldown record for one unlinked account
+// (spec 6): the account's hash (identity.UnlinkedHash, never the acct
+// itself), the person it was unlinked from, and when.
+type UnlinkedTombstone struct {
+	Hash       string
+	FormerSub  string
+	UnlinkedAt time.Time
+}
+
+// GetUnlinked returns the tombstone for hash, or nil when there is none.
+func (s *Store) GetUnlinked(ctx context.Context, hash string) (*UnlinkedTombstone, error) {
+	var t UnlinkedTombstone
+	var at int64
+	err := s.db.QueryRowContext(ctx, s.q(`SELECT account_hash, former_sub, unlinked_at
+		FROM unlinked_accounts WHERE account_hash = ?`), hash).Scan(&t.Hash, &t.FormerSub, &at)
+	if err == sql.ErrNoRows {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	t.UnlinkedAt = fromUnix(at)
+	return &t, nil
+}
+
+// DeleteUnlinked drops a tombstone: the account has been linked again,
+// the cooldown was disabled, or its former person withdrew with the
+// account still linked (withdrawal sets no cooldown, spec 6).
+func (s *Store) DeleteUnlinked(ctx context.Context, hash string) error {
+	_, err := s.db.ExecContext(ctx, s.q(`DELETE FROM unlinked_accounts WHERE account_hash = ?`), hash)
+	return err
+}
+
+// PruneUnlinked drops tombstones unlinked at or before cutoff, i.e.
+// whose cooldown has expired. Called opportunistically when a cooldown
+// is checked; there is no sweeper.
+func (s *Store) PruneUnlinked(ctx context.Context, cutoff time.Time) error {
+	_, err := s.db.ExecContext(ctx, s.q(`DELETE FROM unlinked_accounts WHERE unlinked_at <= ?`),
+		unix(cutoff))
+	return err
 }
 
 // SetPrimary makes one of the person's accounts primary (spec 5).

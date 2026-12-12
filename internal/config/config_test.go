@@ -198,3 +198,20 @@ func TestSessionWindows(t *testing.T) {
 		}
 	}
 }
+
+func TestUnlinkCooldownConfig(t *testing.T) {
+	c, err := load(t, base)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if *c.Gates.UnlinkCooldownDays != 7 {
+		t.Fatalf("cooldown default %d", *c.Gates.UnlinkCooldownDays)
+	}
+	c, err = load(t, base+"\n[gates]\nunlink_cooldown_days = 0\n")
+	if err != nil || *c.Gates.UnlinkCooldownDays != 0 {
+		t.Fatalf("cooldown disabled: %+v %v", c.Gates, err)
+	}
+	if _, err := load(t, base+"\n[gates]\nunlink_cooldown_days = -1\n"); err == nil {
+		t.Error("negative cooldown accepted")
+	}
+}

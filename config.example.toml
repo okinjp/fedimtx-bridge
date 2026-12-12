@@ -103,9 +103,15 @@ host_gone = "none"
 # ほかに絶対にロック・ログアウトしない Matrix ユーザー ID。
 # protect = ["@okin_p:fediu.casa"]
 
-# 新規作成の関門。0 か false で無効
+# 新規作成の関門。0 か false で無効。関門は新規作成時の一回限りで、
+# 既に居る人へのアカウント追加には bot・作成日・件数の関門はかからない
+# (仕様書6章)。対象サーバーの方針と下の再登録冷却は追加にもかかる。
 [gates]
 reject_bots = true
 min_account_age_days = 7
 per_host_per_day = 3
 global_per_hour = 30
+# 外したアカウントの再登録冷却(DB モードのみ)。この日数の間、その
+# アカウントは新規登録も別の利用者への追加もできない。同じ利用者へ
+# 戻す追加は免除。退会では冷却をかけない。0 で無効。
+unlink_cooldown_days = 7

@@ -47,6 +47,21 @@ func Sub(key []byte, host, id string) string {
 	return base64.RawURLEncoding.EncodeToString(m.Sum(nil))
 }
 
+// UnlinkedHash identifies an upstream account in the unlink-cooldown
+// tombstone (spec 6) without storing the account itself: HMAC-SHA256
+// under the sub key, with a purpose prefix so the value never equals
+// the sub the same account would produce. Without the sub key the hash
+// cannot be reversed or matched to a candidate account; with the key
+// and a candidate (host, id) it can be confirmed, exactly like sub.
+func UnlinkedHash(key []byte, host, id string) string {
+	m := hmac.New(sha256.New, key)
+	m.Write([]byte("fedimtx-bridge/unlinked/v1|"))
+	m.Write([]byte(host))
+	m.Write([]byte{'|'})
+	m.Write([]byte(id))
+	return base64.RawURLEncoding.EncodeToString(m.Sum(nil))
+}
+
 // DefaultLocalpart is the default localpart template.
 const DefaultLocalpart = "{user}={host}"
 

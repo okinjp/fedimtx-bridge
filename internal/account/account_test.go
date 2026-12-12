@@ -420,3 +420,162 @@ func TestWithdrawReregisterSessionGeneration(t *testing.T) {
 		t.Error("new session not valid")
 	}
 }
+
+// Unlink cooldown (spec 6): an unlinked account cannot create a new
+// person or link to a different person for the cooldown, but linking
+// back to the same person is exempt, and once the cooldown expires it
+// may register again. The former person withdrawing does not lift it.
+func TestUnlinkCooldown(t *testing.T) {
+	e := newEnv(t, gate.Config{})
+	now := time.Date(2027, 1, 10, 0, 0, 0, 0, time.UTC)
+	e.st.WithClock(func() time.Time { return now })
+	e.svc.Now = func() time.Time { return now }
+	e.svc.UnlinkCooldown = 7 * 24 * time.Hour
+
+	a, err := e.svc.Login(ctx, target("mi.example"), "miauth", id("mi.example", "1", "okin", "tok1"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := e.svc.Link(ctx, a.Sub, target("mi2.example"), "miauth", id("mi2.example", "2", "okin", "tok2")); err != nil {
+		t.Fatal(err)
+	}
+	b, err := e.svc.Login(ctx, target("m.example"), "mastodon", id("m.example", "9", "other", "tok9"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if b.Sub == a.Sub {
+		t.Fatal("precondition: persons share a sub")
+	}
+
+	if err := e.svc.Unlink(ctx, a.Sub, "mi2.example", "2"); err != nil {
+		t.Fatal(err)
+	}
+	// Same person: exempt, immediately.
+	if err := e.svc.Link(ctx, a.Sub, target("mi2.example"), "miauth", id("mi2.example", "2", "okin", "tok2b")); err != nil {
+		t.Fatalf("re-link to same person refused: %v", err)
+	}
+	// Unlink again; now the other paths are blocked.
+	if err := e.svc.Unlink(ctx, a.Sub, "mi2.example", "2"); err != nil {
+		t.Fatal(err)
+	}
+	if err := e.svc.Link(ctx, b.Sub, target("mi2.example"), "miauth", id("mi2.example", "2", "okin", "tokX")); err == nil {
+		t.Error("link to a different person accepted during cooldown")
+	}
+	if _, err := e.svc.Login(ctx, target("mi2.example"), "miauth", id("mi2.example", "2", "okin", "tokX")); err == nil {
+		t.Error("new person creation accepted during cooldown")
+	}
+	// The former person withdrawing does not lift the cooldown.
+	if err := e.svc.Withdraw(ctx, a.Sub); err != nil {
+		t.Fatal(err)
+	}
+	if err := e.svc.Link(ctx, b.Sub, target("mi2.example"), "miauth", id("mi2.example", "2", "okin", "tokX")); err == nil {
+		t.Error("link accepted after former person withdrew, still in cooldown")
+	}
+	// One second before expiry: still blocked.
+	now = now.Add(7*24*time.Hour - time.Second)
+	if _, err := e.svc.Login(ctx, target("mi2.example"), "miauth", id("mi2.example", "2", "okin", "tokX")); err == nil {
+		t.Error("creation accepted just before cooldown expiry")
+	}
+	// At expiry: creation passes and the tombstone is gone.
+	now = now.Add(time.Second)
+	res, err := e.svc.Login(ctx, target("mi2.example"), "miauth", id("mi2.example", "2", "okin", "tok3"))
+	if err != nil {
+		t.Fatalf("creation at cooldown expiry refused: %v", err)
+	}
+	if res.Sub == a.Sub || res.Sub == b.Sub {
+		t.Errorf("new person sub %q collides", res.Sub)
+	}
+	tomb, err := e.st.GetUnlinked(ctx, identity.UnlinkedHash(e.subKey, "mi2.example", "2"))
+	if err != nil || tomb != nil {
+		t.Errorf("tombstone after expiry and creation: %+v %v", tomb, err)
+	}
+}
+
+// With the cooldown disabled (0), unlinking keeps no tombstone and the
+// account may join a different person at once.
+func TestUnlinkCooldownDisabled(t *testing.T) {
+	e := newEnv(t, gate.Config{})
+	e.svc.UnlinkCooldown = 0
+	a, err := e.svc.Login(ctx, target("mi.example"), "miauth", id("mi.example", "1", "okin", "tok1"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := e.svc.Link(ctx, a.Sub, target("mi2.example"), "miauth", id("mi2.example", "2", "okin", "tok2")); err != nil {
+		t.Fatal(err)
+	}
+	b, err := e.svc.Login(ctx, target("m.example"), "mastodon", id("m.example", "9", "other", "tok9"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := e.svc.Unlink(ctx, a.Sub, "mi2.example", "2"); err != nil {
+		t.Fatal(err)
+	}
+	tomb, err := e.st.GetUnlinked(ctx, identity.UnlinkedHash(e.subKey, "mi2.example", "2"))
+	if err != nil || tomb != nil {
+		t.Errorf("tombstone kept while disabled: %+v %v", tomb, err)
+	}
+	if err := e.svc.Link(ctx, b.Sub, target("mi2.example"), "miauth", id("mi2.example", "2", "okin", "tokX")); err != nil {
+		t.Errorf("link to different person refused while disabled: %v", err)
+	}
+}
+
+// Withdrawal sets no cooldown (spec 6): the accounts of a withdrawn
+// person may register again at once, even one that was unlinked and
+// re-linked before. The session-generation tombstone still applies
+// (covered by TestWithdrawReregisterSessionGeneration).
+func TestWithdrawSetsNoCooldown(t *testing.T) {
+	e := newEnv(t, gate.Config{})
+	e.svc.UnlinkCooldown = 7 * 24 * time.Hour
+	a, err := e.svc.Login(ctx, target("mi.example"), "miauth", id("mi.example", "1", "okin", "tok1"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := e.svc.Link(ctx, a.Sub, target("mi2.example"), "miauth", id("mi2.example", "2", "okin", "tok2")); err != nil {
+		t.Fatal(err)
+	}
+	// Unlink and re-link, so a tombstone existed for this account.
+	if err := e.svc.Unlink(ctx, a.Sub, "mi2.example", "2"); err != nil {
+		t.Fatal(err)
+	}
+	if err := e.svc.Link(ctx, a.Sub, target("mi2.example"), "miauth", id("mi2.example", "2", "okin", "tok2b")); err != nil {
+		t.Fatal(err)
+	}
+	if err := e.svc.Withdraw(ctx, a.Sub); err != nil {
+		t.Fatal(err)
+	}
+	// Both accounts register again immediately, as new people.
+	if _, err := e.svc.Login(ctx, target("mi2.example"), "miauth", id("mi2.example", "2", "okin", "tok3")); err != nil {
+		t.Errorf("re-registration after withdrawal refused: %v", err)
+	}
+	if _, err := e.svc.Login(ctx, target("mi.example"), "miauth", id("mi.example", "1", "okin", "tok4")); err != nil {
+		t.Errorf("first account re-registration after withdrawal refused: %v", err)
+	}
+}
+
+// The creation gates apply once, at person creation (spec 6): linking
+// a bot or a young account to an existing person is accepted, because
+// a legitimate move is indistinguishable from an abusive one. The
+// server policy still applies to linking.
+func TestLinkNotCreationGated(t *testing.T) {
+	e := newEnv(t, gate.Config{RejectBots: true, MinAgeDays: 7, PerHostPerDay: 1, GlobalPerHour: 1,
+		Deny: []string{"bad.example"}})
+	a, err := e.svc.Login(ctx, target("mi.example"), "miauth", id("mi.example", "1", "okin", "tok1"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	// Precondition: this account would fail creation on bot, age and
+	// rate grounds at once.
+	bot := id("mi2.example", "2", "botty", "tok2")
+	bot.Bot = true
+	bot.CreatedAt = time.Now()
+	if _, err := e.svc.Login(ctx, target("mi2.example"), "miauth", bot); err == nil {
+		t.Fatal("precondition: bot young account created a person")
+	}
+	if err := e.svc.Link(ctx, a.Sub, target("mi2.example"), "miauth", bot); err != nil {
+		t.Errorf("linking bot young account refused: %v", err)
+	}
+	// The deny list still applies to linking.
+	if err := e.svc.Link(ctx, a.Sub, target("bad.example"), "miauth", id("bad.example", "3", "x", "tok3")); err == nil {
+		t.Error("link from denied host accepted")
+	}
+}

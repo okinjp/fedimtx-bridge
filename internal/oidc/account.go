@@ -274,6 +274,7 @@ small{color:#555}
 <form method="post" action="/account/unlink"><input type="hidden" name="host" value="{{.Host}}"><input type="hidden" name="id" value="{{.ID}}"><button type="submit">外す</button></form>
 </li>{{end}}
 </ul>
+<p><small>外したアカウントは、しばらくの間、新規登録や別の利用者への追加ができません。同じ利用者へ戻す追加はすぐにできます。</small></p>
 <h2>アカウントを追加</h2>
 <p><small>追加するアカウントでもログイン確認をします。ブリッジへの本人確認が新しいうちに、両方を操作できることが確認できたときだけ紐づきます。本人確認が古くなっている場合は、先に紐づいているアカウントで本人確認をやり直してから追加してください。</small></p>
 <form method="post" action="/account/link">

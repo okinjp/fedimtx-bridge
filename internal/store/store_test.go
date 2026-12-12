@@ -105,7 +105,7 @@ func TestBundleRules(t *testing.T) {
 		t.Errorf("set primary to someone else's account: %v", err)
 	}
 	// Unlink primary: oldest remaining takes over.
-	if err := s.Unlink(ctx, "s1", "h3", "3"); err != nil {
+	if err := s.Unlink(ctx, "s1", "h3", "3", ""); err != nil {
 		t.Fatal(err)
 	}
 	p, _ = s.GetPerson(ctx, "s1")
@@ -113,10 +113,10 @@ func TestBundleRules(t *testing.T) {
 		t.Errorf("primary after unlink: %+v", p)
 	}
 	// The last account cannot be unlinked.
-	if err := s.Unlink(ctx, "s1", "h1", "1"); !errors.Is(err, ErrLastAccount) {
+	if err := s.Unlink(ctx, "s1", "h1", "1", ""); !errors.Is(err, ErrLastAccount) {
 		t.Errorf("unlink last: %v", err)
 	}
-	if err := s.Unlink(ctx, "s1", "h2", "2"); !errors.Is(err, ErrNotFound) {
+	if err := s.Unlink(ctx, "s1", "h2", "2", ""); !errors.Is(err, ErrNotFound) {
 		t.Errorf("unlink not mine: %v", err)
 	}
 }
@@ -268,7 +268,7 @@ func TestPostgres(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer s.Close()
-	for _, tbl := range []string{"upstream_accounts", "persons", "person_tombstones", "mastodon_apps", "held_hosts", "audit_log"} {
+	for _, tbl := range []string{"upstream_accounts", "persons", "person_tombstones", "unlinked_accounts", "mastodon_apps", "held_hosts", "audit_log"} {
 		if _, err := s.db.Exec(`DELETE FROM ` + tbl); err != nil {
 			t.Fatal(err)
 		}
@@ -301,7 +301,7 @@ func TestPostgres(t *testing.T) {
 	if _, err := s.ApplyCheck(ctx, "h", "1", CheckResult{Outcome: "dead", DeadReason: "deleted"}); err != nil {
 		t.Fatal(err)
 	}
-	if err := s.Unlink(ctx, "s1", "h2", "2"); err != nil {
+	if err := s.Unlink(ctx, "s1", "h2", "2", ""); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := s.DeletePerson(ctx, "s1"); err != nil {
@@ -389,6 +389,7 @@ func TestMigrateFromV1(t *testing.T) {
 		`ALTER TABLE persons DROP COLUMN matrix_logout_at`,
 		`ALTER TABLE persons DROP COLUMN session_gen`,
 		`DROP TABLE person_tombstones`,
+		`DROP TABLE unlinked_accounts`,
 		`UPDATE schema_meta SET version = 1`,
 	} {
 		if _, err := s.db.Exec(q); err != nil {
@@ -531,6 +532,7 @@ func TestMigrateV3DuplicatesRefused(t *testing.T) {
 		`DROP INDEX upstream_accounts_acct`,
 		`ALTER TABLE persons DROP COLUMN session_gen`,
 		`DROP TABLE person_tombstones`,
+		`DROP TABLE unlinked_accounts`,
 		`CREATE UNIQUE INDEX upstream_accounts_acct ON upstream_accounts(acct)`,
 		`INSERT INTO persons (sub, created_at, state, localpart, primary_host, primary_id)
 			VALUES ('s2', 0, 'active', 'okin=mi.example', 'mi.example', '99')`,
@@ -648,5 +650,49 @@ func TestSessionGenAndTombstone(t *testing.T) {
 	p, _ = s.GetPerson(ctx, "s1")
 	if p.SessionGen != 1 {
 		t.Errorf("generation after tombstone expiry %d, want 1", p.SessionGen)
+	}
+}
+
+// Unlink-cooldown tombstones (spec 6) are written in the unlink
+// transaction when a hash is given, and pruned at expiry.
+func TestUnlinkedTombstone(t *testing.T) {
+	s := testStore(t)
+	now := time.Date(2027, 1, 10, 0, 0, 0, 0, time.UTC)
+	s.WithClock(func() time.Time { return now })
+	if _, err := s.CreatePerson(ctx, Person{Sub: "s1", Localpart: "a=h"}, acct("h", "1", "a", "t1")); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.LinkAccount(ctx, "s1", acct("h2", "2", "a", "t2")); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.Unlink(ctx, "s1", "h2", "2", "hash-2"); err != nil {
+		t.Fatal(err)
+	}
+	tomb, err := s.GetUnlinked(ctx, "hash-2")
+	if err != nil || tomb == nil || tomb.FormerSub != "s1" || !tomb.UnlinkedAt.Equal(now) {
+		t.Fatalf("tombstone: %+v %v", tomb, err)
+	}
+	// Pruning before expiry keeps it; at expiry it goes.
+	if err := s.PruneUnlinked(ctx, now.Add(-time.Second)); err != nil {
+		t.Fatal(err)
+	}
+	if tomb, _ := s.GetUnlinked(ctx, "hash-2"); tomb == nil {
+		t.Error("tombstone pruned before expiry")
+	}
+	if err := s.PruneUnlinked(ctx, now); err != nil {
+		t.Fatal(err)
+	}
+	if tomb, _ := s.GetUnlinked(ctx, "hash-2"); tomb != nil {
+		t.Errorf("tombstone kept at expiry: %+v", tomb)
+	}
+	// No hash, no tombstone (cooldown disabled).
+	if _, err := s.LinkAccount(ctx, "s1", acct("h2", "2", "a", "t2b")); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.Unlink(ctx, "s1", "h2", "2", ""); err != nil {
+		t.Fatal(err)
+	}
+	if tomb, _ := s.GetUnlinked(ctx, "hash-2"); tomb != nil {
+		t.Errorf("tombstone written without hash: %+v", tomb)
 	}
 }

@@ -8,6 +8,7 @@ import (
 	"context"
 	"errors"
 	"log/slog"
+	"time"
 
 	"gitlab.com/okin-jp-group/fedimtx-bridge/internal/gate"
 	"gitlab.com/okin-jp-group/fedimtx-bridge/internal/identity"
@@ -34,6 +35,61 @@ type Service struct {
 	// MatrixProtect lists Matrix user IDs never locked or logged out:
 	// the admin token's own user and any other server admins (spec 9).
 	MatrixProtect []string
+	// UnlinkCooldown is how long an unlinked account may not create a
+	// new person or link to a different person (spec 6). Zero disables
+	// it, and no tombstone is kept. Re-linking to the same person is
+	// exempt; withdrawal sets no cooldown.
+	UnlinkCooldown time.Duration
+	// Now is for tests; the store has its own clock for the timestamps
+	// it writes, and tests set both to the same time.
+	Now func() time.Time
+}
+
+func (s *Service) now() time.Time {
+	if s.Now != nil {
+		return s.Now()
+	}
+	return time.Now()
+}
+
+// checkCooldown applies the unlink cooldown (spec 6) to an account
+// about to create a person (exemptSub empty) or link to exemptSub.
+// The creation gates themselves apply only once, at person creation;
+// this cooldown is the one check that also covers linking, because an
+// account hopping between people is exactly what it exists to slow
+// down. Linking back to the person it was unlinked from is exempt:
+// undoing a mistaken unlink must not wait a week.
+func (s *Service) checkCooldown(ctx context.Context, id identity.Identity, exemptSub string) error {
+	if s.UnlinkCooldown <= 0 {
+		return nil
+	}
+	now := s.now()
+	// Expired tombstones are pruned opportunistically here; there is
+	// no sweeper, and an expired tombstone blocks nothing either way.
+	if err := s.Store.PruneUnlinked(ctx, now.Add(-s.UnlinkCooldown)); err != nil {
+		return err
+	}
+	tomb, err := s.Store.GetUnlinked(ctx, identity.UnlinkedHash(s.SubKey, id.Host, id.ID))
+	if err != nil || tomb == nil {
+		return err
+	}
+	if exemptSub != "" && tomb.FormerSub == exemptSub {
+		return nil
+	}
+	if now.Before(tomb.UnlinkedAt.Add(s.UnlinkCooldown)) {
+		_ = s.Store.Audit(ctx, "cooldown_refused", exemptSub, id.Acct(), "")
+		return &oidc.UserError{Msg: "このアカウントは最近外されたため、しばらくは新規登録や別の利用者への追加ができません。時間をおいてお試しください。"}
+	}
+	return nil
+}
+
+// clearCooldown drops an account's tombstone once it is linked again,
+// so a later withdrawal of its (new) person cannot inherit a stale
+// cooldown: withdrawal sets none (spec 6).
+func (s *Service) clearCooldown(ctx context.Context, host, id string) {
+	if err := s.Store.DeleteUnlinked(ctx, identity.UnlinkedHash(s.SubKey, host, id)); err != nil {
+		slog.Warn("clearing unlink tombstone failed", "host", host, "err", err)
+	}
 }
 
 // apiHostOf is where the API for this account lives, or "" when it is the
@@ -143,6 +199,11 @@ func (s *Service) loginExisting(ctx context.Context, t oidc.Target, method strin
 }
 
 func (s *Service) loginNew(ctx context.Context, t oidc.Target, method string, id identity.Identity) (oidc.AuthResult, error) {
+	// The unlink cooldown first: a refused creation must not consume
+	// an admin's host approval or a creation-rate slot (spec 6).
+	if err := s.checkCooldown(ctx, id, ""); err != nil {
+		return oidc.AuthResult{}, err
+	}
 	held, approved, err := s.Store.HoldInfo(ctx, id.Host)
 	if err != nil {
 		return oidc.AuthResult{}, err
@@ -191,6 +252,7 @@ func (s *Service) loginNew(ctx context.Context, t oidc.Target, method string, id
 		slog.Info("localpart collision; suffixed", "acct", id.Acct(),
 			"wanted", person.Localpart, "localpart", localpart)
 	}
+	s.clearCooldown(ctx, id.Host, id.ID)
 	_ = s.Store.Audit(ctx, "person_created", sub, id.Acct(), "")
 	_ = s.Store.Audit(ctx, "login", sub, id.Acct(), "")
 	// Read the generation back: after a withdrawal tombstone it is past
@@ -285,8 +347,13 @@ func (s *Service) Reauth(ctx context.Context, sub string, t oidc.Target, method 
 
 // Link adds an upstream account to a person (spec 5). The caller (the
 // provider) has already proven both the bridge session (fresh enough
-// for linking) and the upstream login. Creation gates do not apply to
-// linking; the server policy does.
+// for linking) and the upstream login. The creation gates (bot flag,
+// account age, creation rate, host hold) apply once, when a person is
+// created, and do not apply to linking: a legitimate move to a new
+// account is indistinguishable from an abusive one, and the bridge
+// does not guarantee upstream account quality (spec 6). What does
+// apply is the server policy and the unlink cooldown, with re-linking
+// to the same person exempt from the cooldown.
 func (s *Service) Link(ctx context.Context, sub string, t oidc.Target, method string, id identity.Identity) error {
 	if err := s.Gate.HostAllowed(id.Host); err != nil {
 		return err
@@ -305,6 +372,13 @@ func (s *Service) Link(ctx context.Context, sub string, t oidc.Target, method st
 	if err != nil {
 		return err
 	}
+	if existing == nil || existing.PersonSub != sub {
+		// Not already this person's account: the cooldown applies,
+		// unless it was unlinked from this same person.
+		if err := s.checkCooldown(ctx, id, sub); err != nil {
+			return err
+		}
+	}
 	if _, err := s.Store.LinkAccount(ctx, sub, s.accountFrom(t, method, id)); err != nil {
 		switch {
 		case errors.Is(err, store.ErrAccountTaken):
@@ -317,6 +391,7 @@ func (s *Service) Link(ctx context.Context, sub string, t oidc.Target, method st
 	if existing != nil {
 		s.revokeOld(ctx, *existing, id.Token, apiHostOf(t, id.Host))
 	}
+	s.clearCooldown(ctx, id.Host, id.ID)
 	_ = s.Store.Audit(ctx, "link", sub, id.Acct(), "")
 	return s.RecomputeState(ctx, sub)
 }
@@ -343,7 +418,10 @@ func (s *Service) Accounts(ctx context.Context, sub string) ([]oidc.AccountInfo,
 }
 
 // Unlink removes one account and revokes its token (spec 5). The last
-// account cannot be removed; withdrawal is the way out.
+// account cannot be removed; withdrawal is the way out. Unless the
+// cooldown is disabled, a tombstone is left so the account cannot
+// immediately create a new person or join a different one (spec 6);
+// linking it back to this person stays possible at once.
 func (s *Service) Unlink(ctx context.Context, sub, host, id string) error {
 	existing, err := s.Store.GetAccount(ctx, host, id, true)
 	if err != nil {
@@ -352,11 +430,20 @@ func (s *Service) Unlink(ctx context.Context, sub, host, id string) error {
 	if existing == nil || existing.PersonSub != sub {
 		return store.ErrNotFound
 	}
-	if err := s.Store.Unlink(ctx, sub, host, id); err != nil {
+	tombstoneHash := ""
+	if s.UnlinkCooldown > 0 {
+		tombstoneHash = identity.UnlinkedHash(s.SubKey, host, id)
+	}
+	if err := s.Store.Unlink(ctx, sub, host, id, tombstoneHash); err != nil {
 		if errors.Is(err, store.ErrLastAccount) {
 			return &oidc.UserError{Msg: "最後のアカウントは外せません。退会する場合は下の退会を使ってください。"}
 		}
 		return err
+	}
+	if tombstoneHash == "" {
+		// Cooldown disabled: keep nothing, including a tombstone an
+		// earlier configuration left behind.
+		s.clearCooldown(ctx, host, id)
 	}
 	s.revokeOld(ctx, *existing, "", "")
 	_ = s.Store.Audit(ctx, "unlink", sub, existing.Acct, "")
@@ -375,11 +462,25 @@ func (s *Service) SetPrimary(ctx context.Context, sub, host, id string) error {
 // Withdraw deletes the person and revokes every upstream token (spec 5).
 // A lock the bridge itself set comes off: the bridge no longer manages
 // the account, and leaving its own lock behind would strand it. The
-// unlock is best effort and never blocks withdrawal.
+// unlock is best effort and never blocks withdrawal. Withdrawal sets
+// no unlink cooldown (spec 6): it is a different intent from unlinking
+// one account, so the accounts may register again at once. The
+// session-generation tombstone does stay (spec 5).
 func (s *Service) Withdraw(ctx context.Context, sub string) error {
 	person, err := s.Store.GetPerson(ctx, sub)
 	if err != nil {
 		return err
+	}
+	// Drop any cooldown tombstones for the accounts still linked, so a
+	// stale one cannot turn withdrawal into a cooldown after all.
+	linked, err := s.Store.PersonAccounts(ctx, sub, false)
+	if err != nil {
+		return err
+	}
+	for _, a := range linked {
+		if err := s.Store.DeleteUnlinked(ctx, identity.UnlinkedHash(s.SubKey, a.Host, a.ID)); err != nil {
+			return err
+		}
 	}
 	accts, err := s.Store.DeletePerson(ctx, sub)
 	if err != nil {

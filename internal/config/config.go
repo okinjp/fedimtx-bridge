@@ -138,12 +138,21 @@ type Servers struct {
 }
 
 // Gates are the abuse gates for new people (spec 6). Unset keeps the
-// default; 0 or false turns one off.
+// default; 0 or false turns one off. The creation gates apply once,
+// when a person is created; linking another account to an existing
+// person is not gated on bot flag, account age or creation rate. The
+// one exception is UnlinkCooldownDays, which also covers linking an
+// unlinked account to a different person.
 type Gates struct {
 	RejectBots        *bool `toml:"reject_bots"`          // default true
 	MinAccountAgeDays *int  `toml:"min_account_age_days"` // default 7
 	PerHostPerDay     *int  `toml:"per_host_per_day"`     // default 3
 	GlobalPerHour     *int  `toml:"global_per_hour"`      // default 30
+	// UnlinkCooldownDays is how long an unlinked upstream account may
+	// not create a new person or link to a different person. Re-linking
+	// to the same person is exempt, and withdrawal sets no cooldown.
+	// Default 7; 0 disables it (and no tombstone is kept).
+	UnlinkCooldownDays *int `toml:"unlink_cooldown_days"`
 }
 
 func setDefault[T any](p **T, v T) {
@@ -316,6 +325,7 @@ func (c *Config) Validate() error {
 	setDefault(&c.Gates.MinAccountAgeDays, 7)
 	setDefault(&c.Gates.PerHostPerDay, 3)
 	setDefault(&c.Gates.GlobalPerHour, 30)
+	setDefault(&c.Gates.UnlinkCooldownDays, 7)
 	for name, v := range map[string]int{
 		"min_account_age_days": *c.Gates.MinAccountAgeDays,
 		"per_host_per_day":     *c.Gates.PerHostPerDay,
@@ -324,6 +334,9 @@ func (c *Config) Validate() error {
 		if v < 0 {
 			errs = append(errs, fmt.Errorf("gates.%s must not be negative", name))
 		}
+	}
+	if *c.Gates.UnlinkCooldownDays < 0 || *c.Gates.UnlinkCooldownDays > 3650 {
+		errs = append(errs, errors.New("gates.unlink_cooldown_days must be between 0 and 3650"))
 	}
 	if c.Localpart.Template == "" {
 		c.Localpart.Template = "{user}={host}"

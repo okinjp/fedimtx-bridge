@@ -298,6 +298,8 @@ func serve(args []string, checkOnly bool) error {
 		svc = &account.Service{
 			Store: st, Gate: g, SubKey: sym[cfg.Keys.SubKeyFile],
 			Localpart: p.Localpart,
+			// Unlink cooldown (spec 6); 0 disables it.
+			UnlinkCooldown: time.Duration(*cfg.Gates.UnlinkCooldownDays) * 24 * time.Hour,
 			Revoke: func(ctx context.Context, t oidc.Target, token string) error {
 				up, ok := p.Upstreams[t.Method]
 				if !ok {

@@ -70,3 +70,23 @@ func TestClaims(t *testing.T) {
 		t.Error("email must never appear")
 	}
 }
+
+// The unlink-cooldown hash (spec 6) is stable for one account, differs
+// between accounts, and never equals the sub the same account would
+// produce, so a tombstone cannot be read as a sub.
+func TestUnlinkedHash(t *testing.T) {
+	key := []byte("sub-key-sub-key-sub-key-sub-key!")
+	h := UnlinkedHash(key, "mi.example", "1")
+	if h != UnlinkedHash(key, "mi.example", "1") {
+		t.Error("hash not stable")
+	}
+	if h == UnlinkedHash(key, "mi.example", "2") || h == UnlinkedHash(key, "m.example", "1") {
+		t.Error("hash collides between accounts")
+	}
+	if h == Sub(key, "mi.example", "1") {
+		t.Error("hash equals sub for the same account")
+	}
+	if h == UnlinkedHash([]byte("other-key-other-key-other-key!!"), "mi.example", "1") {
+		t.Error("hash does not depend on the key")
+	}
+}
