@@ -25,6 +25,10 @@ type fakeAuth struct {
 	// reauthErr, when set, refuses re-authentication (someone else's
 	// account, say).
 	reauthErr error
+	// newPerson makes Login without creation allowed answer
+	// NeedsConfirm, like a first-ever account in DB mode.
+	newPerson bool
+	creates   int
 }
 
 func (f *fakeAuth) generation() int64 {
@@ -34,8 +38,15 @@ func (f *fakeAuth) generation() int64 {
 	return f.gen
 }
 
-func (f *fakeAuth) Login(_ context.Context, t Target, _ string, id identity.Identity) (AuthResult, error) {
+func (f *fakeAuth) Login(_ context.Context, t Target, _ string, id identity.Identity, allowCreate bool) (AuthResult, error) {
 	f.loginTarget = t
+	if f.newPerson && !allowCreate {
+		return AuthResult{NeedsConfirm: true}, nil
+	}
+	if f.newPerson && allowCreate {
+		f.creates++
+		f.newPerson = false
+	}
 	return AuthResult{Sub: "person-sub", Identity: id, Localpart: "fixed=localpart",
 		SessionGen: f.generation()}, nil
 }

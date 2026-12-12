@@ -7,6 +7,7 @@ import (
 	"crypto/subtle"
 	"errors"
 	"net/http"
+	"sync"
 	"time"
 
 	"gitlab.com/okin-jp-group/fedimtx-bridge/internal/budget"
@@ -117,6 +118,11 @@ type AuthResult struct {
 	// bridge session issued for this login carries it, and a later
 	// generation bump invalidates that session.
 	SessionGen int64
+	// NeedsConfirm says this login would create a new person and the
+	// caller did not allow creation yet: show the register
+	// confirmation (spec 5) and call again with creation allowed, or
+	// abandon. Nothing was created and no gate slot was consumed.
+	NeedsConfirm bool
 }
 
 // Authenticator is the DB-mode login path (M5). When set, it replaces the
@@ -124,7 +130,11 @@ type AuthResult struct {
 // creates or finds the person, applies the gates and holds, stores the
 // upstream token encrypted and revokes the previous one.
 type Authenticator interface {
-	Login(ctx context.Context, t Target, method string, id identity.Identity) (AuthResult, error)
+	// Login finds or creates the person. With allowCreate false a login
+	// that would create a new person instead returns NeedsConfirm
+	// after the creation checks (cooldown, hold, gates) have passed
+	// without consuming them; existing-person logins proceed as usual.
+	Login(ctx context.Context, t Target, method string, id identity.Identity, allowCreate bool) (AuthResult, error)
 	// Link adds the just-proven upstream account to the person sub
 	// (spec 5: only while logged in to the bridge).
 	Link(ctx context.Context, sub string, t Target, method string, id identity.Identity) error
@@ -201,6 +211,15 @@ type Provider struct {
 	// registration take their own slots only on cache misses.
 	Budget *budget.Limiter
 	Now    func() time.Time
+	// consumed holds register-confirmation nonces already spent, so
+	// a double submit or replayed flow cookie cannot create twice
+	// or issue a second code (spec 5). In memory like the gate
+	// counters: on several nodes a replay to another node could
+	// still proceed, but person creation itself is unique in the
+	// store, so the worst case is a second login code for the same
+	// person, not a second person.
+	consumedMu sync.Mutex
+	consumed   map[string]time.Time
 	// Insecure drops the Secure flag and __Host- prefix on the cookie. Tests only.
 	Insecure bool
 }
@@ -218,6 +237,7 @@ func (p *Provider) Register(mux *http.ServeMux) {
 	mux.Handle("GET /authorize", secure(http.HandlerFunc(p.authorize)))
 	mux.Handle("POST /authorize", secure(http.HandlerFunc(p.login)))
 	mux.Handle("GET /callback/{method}", secure(http.HandlerFunc(p.callback)))
+	mux.Handle("POST /register", secure(http.HandlerFunc(p.register)))
 	mux.HandleFunc("POST /token", p.token)
 	mux.HandleFunc("GET /userinfo", p.userinfo)
 	mux.HandleFunc("POST /userinfo", p.userinfo)

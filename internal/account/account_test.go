@@ -58,7 +58,7 @@ func target(host string) oidc.Target { return oidc.Target{Method: "miauth", Host
 
 func TestLoginNewThenExistingSubMatchesStateless(t *testing.T) {
 	e := newEnv(t, gate.Config{RejectBots: true, MinAgeDays: 7})
-	res, err := e.svc.Login(ctx, target("mi.example"), "miauth", id("mi.example", "1", "okin", "tok1"))
+	res, err := e.svc.Login(ctx, target("mi.example"), "miauth", id("mi.example", "1", "okin", "tok1"), true)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -70,7 +70,7 @@ func TestLoginNewThenExistingSubMatchesStateless(t *testing.T) {
 		t.Errorf("localpart %q", res.Localpart)
 	}
 	// Second login: same sub, old token revoked, new one stored.
-	res2, err := e.svc.Login(ctx, target("mi.example"), "miauth", id("mi.example", "1", "okin", "tok2"))
+	res2, err := e.svc.Login(ctx, target("mi.example"), "miauth", id("mi.example", "1", "okin", "tok2"), true)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -90,53 +90,53 @@ func TestGatesAndHold(t *testing.T) {
 	e := newEnv(t, gate.Config{RejectBots: true, MinAgeDays: 7, PerHostPerDay: 2, GlobalPerHour: 100})
 	bot := id("h.example", "b", "botty", "t")
 	bot.Bot = true
-	if _, err := e.svc.Login(ctx, target("h.example"), "miauth", bot); err == nil {
+	if _, err := e.svc.Login(ctx, target("h.example"), "miauth", bot, true); err == nil {
 		t.Error("bot created a person")
 	}
 	young := id("h.example", "y", "young", "t")
 	young.CreatedAt = time.Now().AddDate(0, 0, -1)
-	if _, err := e.svc.Login(ctx, target("h.example"), "miauth", young); err == nil {
+	if _, err := e.svc.Login(ctx, target("h.example"), "miauth", young, true); err == nil {
 		t.Error("young account created a person")
 	}
 	for i, u := range []string{"a", "b"} {
-		if _, err := e.svc.Login(ctx, target("h.example"), "miauth", id("h.example", u, u, "t")); err != nil {
+		if _, err := e.svc.Login(ctx, target("h.example"), "miauth", id("h.example", u, u, "t"), true); err != nil {
 			t.Fatalf("login %d: %v", i, err)
 		}
 	}
 	// Third new person from the host: refused and the host is held.
-	if _, err := e.svc.Login(ctx, target("h.example"), "miauth", id("h.example", "c", "c", "t")); err == nil {
+	if _, err := e.svc.Login(ctx, target("h.example"), "miauth", id("h.example", "c", "c", "t"), true); err == nil {
 		t.Fatal("third person accepted")
 	}
 	if held, _ := e.st.IsHeld(ctx, "h.example"); !held {
 		t.Fatal("host not held after rate breach")
 	}
 	// Existing people still log in while held.
-	if _, err := e.svc.Login(ctx, target("h.example"), "miauth", id("h.example", "a", "a", "t2")); err != nil {
+	if _, err := e.svc.Login(ctx, target("h.example"), "miauth", id("h.example", "a", "a", "t2"), true); err != nil {
 		t.Errorf("existing login while held: %v", err)
 	}
 	// New people stay refused until approval, then may join.
-	if _, err := e.svc.Login(ctx, target("h.example"), "miauth", id("h.example", "c", "c", "t")); err == nil {
+	if _, err := e.svc.Login(ctx, target("h.example"), "miauth", id("h.example", "c", "c", "t"), true); err == nil {
 		t.Error("new person accepted while held")
 	}
 	if err := e.st.ApproveHost(ctx, "h.example"); err != nil {
 		t.Fatal(err)
 	}
 	// Approval resets the host window: the new person may join now.
-	if _, err := e.svc.Login(ctx, target("h.example"), "miauth", id("h.example", "c", "c", "t")); err != nil {
+	if _, err := e.svc.Login(ctx, target("h.example"), "miauth", id("h.example", "c", "c", "t"), true); err != nil {
 		t.Errorf("new person after approval: %v", err)
 	}
-	if _, err := e.svc.Login(ctx, target("other.example"), "miauth", id("other.example", "c", "c", "t")); err != nil {
+	if _, err := e.svc.Login(ctx, target("other.example"), "miauth", id("other.example", "c", "c", "t"), true); err != nil {
 		t.Errorf("other host refused: %v", err)
 	}
 }
 
 func TestLinkBundleAndPrimary(t *testing.T) {
 	e := newEnv(t, gate.Config{})
-	res, err := e.svc.Login(ctx, target("mi.example"), "miauth", id("mi.example", "1", "okin", "tok1"))
+	res, err := e.svc.Login(ctx, target("mi.example"), "miauth", id("mi.example", "1", "okin", "tok1"), true)
 	if err != nil {
 		t.Fatal(err)
 	}
-	other, err := e.svc.Login(ctx, target("m.example"), "mastodon", id("m.example", "9", "okin", "tok9"))
+	other, err := e.svc.Login(ctx, target("m.example"), "mastodon", id("m.example", "9", "okin", "tok9"), true)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -149,7 +149,7 @@ func TestLinkBundleAndPrimary(t *testing.T) {
 	if err := e.svc.Link(ctx, res.Sub, target("mi2.example"), "miauth", id("mi2.example", "2", "okin2", "tok2")); err != nil {
 		t.Fatal(err)
 	}
-	res2, err := e.svc.Login(ctx, target("mi2.example"), "miauth", id("mi2.example", "2", "okin2", "tok2b"))
+	res2, err := e.svc.Login(ctx, target("mi2.example"), "miauth", id("mi2.example", "2", "okin2", "tok2b"), true)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -160,7 +160,7 @@ func TestLinkBundleAndPrimary(t *testing.T) {
 	if err := e.svc.SetPrimary(ctx, res.Sub, "mi2.example", "2"); err != nil {
 		t.Fatal(err)
 	}
-	res3, err := e.svc.Login(ctx, target("mi.example"), "miauth", id("mi.example", "1", "okin", "tok1b"))
+	res3, err := e.svc.Login(ctx, target("mi.example"), "miauth", id("mi.example", "1", "okin", "tok1b"), true)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -182,18 +182,18 @@ func TestLinkBundleAndPrimary(t *testing.T) {
 
 func TestAcctConflictRefused(t *testing.T) {
 	e := newEnv(t, gate.Config{})
-	if _, err := e.svc.Login(ctx, target("mi.example"), "miauth", id("mi.example", "1", "okin", "tok1")); err != nil {
+	if _, err := e.svc.Login(ctx, target("mi.example"), "miauth", id("mi.example", "1", "okin", "tok1"), true); err != nil {
 		t.Fatal(err)
 	}
 	// Same acct, new internal ID (domain re-registered): refused.
-	if _, err := e.svc.Login(ctx, target("mi.example"), "miauth", id("mi.example", "99", "okin", "tokx")); err == nil {
+	if _, err := e.svc.Login(ctx, target("mi.example"), "miauth", id("mi.example", "99", "okin", "tokx"), true); err == nil {
 		t.Error("acct with different internal id accepted")
 	}
 }
 
 func TestWithdrawRevokesAndDeletes(t *testing.T) {
 	e := newEnv(t, gate.Config{})
-	res, err := e.svc.Login(ctx, target("mi.example"), "miauth", id("mi.example", "1", "okin", "tok1"))
+	res, err := e.svc.Login(ctx, target("mi.example"), "miauth", id("mi.example", "1", "okin", "tok1"), true)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -213,7 +213,7 @@ func TestWithdrawRevokesAndDeletes(t *testing.T) {
 
 func TestDeniedHostRefusedEvenExisting(t *testing.T) {
 	e := newEnv(t, gate.Config{Deny: []string{"bad.example"}})
-	if _, err := e.svc.Login(ctx, target("bad.example"), "miauth", id("bad.example", "1", "x", "t")); err == nil {
+	if _, err := e.svc.Login(ctx, target("bad.example"), "miauth", id("bad.example", "1", "x", "t"), true); err == nil {
 		t.Error("denied host accepted")
 	}
 }
@@ -228,7 +228,7 @@ func TestAPIHostStoredForCanonicalDomain(t *testing.T) {
 		t.Fatal("precondition")
 	}
 	tgt := oidc.Target{Method: "mastodon", Host: "local.example", APIHost: "web.example"}
-	res, err := e.svc.Login(ctx, tgt, "mastodon", id("local.example", "1", "Okin", "tok1"))
+	res, err := e.svc.Login(ctx, tgt, "mastodon", id("local.example", "1", "Okin", "tok1"), true)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -247,7 +247,7 @@ func TestAPIHostStoredForCanonicalDomain(t *testing.T) {
 	// A target that still names the server in Host (no APIHost settled)
 	// is stored the same way.
 	res2, err := e.svc.Login(ctx, oidc.Target{Method: "mastodon", Host: "web2.example"},
-		"mastodon", id("local2.example", "2", "okin", "tok2"))
+		"mastodon", id("local2.example", "2", "okin", "tok2"), true)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -264,7 +264,7 @@ func TestAPIHostSelfHealsOnRelogin(t *testing.T) {
 	e := newEnv(t, gate.Config{})
 	// Pre-fix row: canonical host only, api_host empty.
 	if _, err := e.svc.Login(ctx, oidc.Target{Method: "mastodon", Host: "local.example"},
-		"mastodon", id("local.example", "1", "okin", "tok1")); err != nil {
+		"mastodon", id("local.example", "1", "okin", "tok1"), true); err != nil {
 		t.Fatal(err)
 	}
 	a, _ := e.st.GetAccount(ctx, "local.example", "1", false)
@@ -272,7 +272,7 @@ func TestAPIHostSelfHealsOnRelogin(t *testing.T) {
 		t.Fatalf("precondition stored account: %+v", a)
 	}
 	tgt := oidc.Target{Method: "mastodon", Host: "local.example", APIHost: "web.example"}
-	if _, err := e.svc.Login(ctx, tgt, "mastodon", id("local.example", "1", "okin", "tok2")); err != nil {
+	if _, err := e.svc.Login(ctx, tgt, "mastodon", id("local.example", "1", "okin", "tok2"), true); err != nil {
 		t.Fatal(err)
 	}
 	a, _ = e.st.GetAccount(ctx, "local.example", "1", false)
@@ -288,14 +288,14 @@ func TestAPIHostSelfHealsOnRelogin(t *testing.T) {
 // refused; the same account with changed username case logs in as itself.
 func TestAcctCaseFoldLogin(t *testing.T) {
 	e := newEnv(t, gate.Config{})
-	res, err := e.svc.Login(ctx, target("mi.example"), "miauth", id("mi.example", "1", "Okin", "tok1"))
+	res, err := e.svc.Login(ctx, target("mi.example"), "miauth", id("mi.example", "1", "Okin", "tok1"), true)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := e.svc.Login(ctx, target("mi.example"), "miauth", id("mi.example", "99", "okin", "tokx")); err == nil {
+	if _, err := e.svc.Login(ctx, target("mi.example"), "miauth", id("mi.example", "99", "okin", "tokx"), true); err == nil {
 		t.Error("case-variant acct with different internal id accepted")
 	}
-	res2, err := e.svc.Login(ctx, target("mi.example"), "miauth", id("mi.example", "1", "okin", "tok2"))
+	res2, err := e.svc.Login(ctx, target("mi.example"), "miauth", id("mi.example", "1", "okin", "tok2"), true)
 	if err != nil {
 		t.Fatalf("same account, changed case: %v", err)
 	}
@@ -314,18 +314,18 @@ func TestLocalpartCollisionLogin(t *testing.T) {
 	if la != lb {
 		t.Fatalf("precondition: %q vs %q", la, lb)
 	}
-	res1, err := e.svc.Login(ctx, target("h.example"), "miauth", id("h.example", "1", "a:b", "t1"))
+	res1, err := e.svc.Login(ctx, target("h.example"), "miauth", id("h.example", "1", "a:b", "t1"), true)
 	if err != nil {
 		t.Fatal(err)
 	}
-	res2, err := e.svc.Login(ctx, target("h.example"), "miauth", id("h.example", "2", "a_b", "t2"))
+	res2, err := e.svc.Login(ctx, target("h.example"), "miauth", id("h.example", "2", "a_b", "t2"), true)
 	if err != nil {
 		t.Fatal(err)
 	}
 	if res1.Localpart != la || res2.Localpart != la+"-2" || res1.Sub == res2.Sub {
 		t.Errorf("localparts: %q %q", res1.Localpart, res2.Localpart)
 	}
-	res1b, err := e.svc.Login(ctx, target("h.example"), "miauth", id("h.example", "1", "a:b", "t1b"))
+	res1b, err := e.svc.Login(ctx, target("h.example"), "miauth", id("h.example", "1", "a:b", "t1b"), true)
 	if err != nil || res1b.Localpart != la {
 		t.Errorf("first localpart moved: %q %v", res1b.Localpart, err)
 	}
@@ -337,14 +337,14 @@ func TestLocalpartCollisionLogin(t *testing.T) {
 // its stored token like a login.
 func TestReauthRequiresLinkedAccount(t *testing.T) {
 	e := newEnv(t, gate.Config{})
-	res, err := e.svc.Login(ctx, target("mi.example"), "miauth", id("mi.example", "1", "okin", "tok1"))
+	res, err := e.svc.Login(ctx, target("mi.example"), "miauth", id("mi.example", "1", "okin", "tok1"), true)
 	if err != nil {
 		t.Fatal(err)
 	}
 	if err := e.svc.Link(ctx, res.Sub, target("mi2.example"), "miauth", id("mi2.example", "2", "okin", "tok2")); err != nil {
 		t.Fatal(err)
 	}
-	other, err := e.svc.Login(ctx, target("m.example"), "mastodon", id("m.example", "9", "other", "tok9"))
+	other, err := e.svc.Login(ctx, target("m.example"), "mastodon", id("m.example", "9", "other", "tok9"), true)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -388,7 +388,7 @@ func TestReauthRequiresLinkedAccount(t *testing.T) {
 // session issued before withdrawal would revive for the new person.
 func TestWithdrawReregisterSessionGeneration(t *testing.T) {
 	e := newEnv(t, gate.Config{})
-	res, err := e.svc.Login(ctx, target("mi.example"), "miauth", id("mi.example", "1", "okin", "tok1"))
+	res, err := e.svc.Login(ctx, target("mi.example"), "miauth", id("mi.example", "1", "okin", "tok1"), true)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -401,7 +401,7 @@ func TestWithdrawReregisterSessionGeneration(t *testing.T) {
 	if ok, _ := e.svc.SessionValid(ctx, res.Sub, res.SessionGen); ok {
 		t.Error("session still valid after withdrawal")
 	}
-	res2, err := e.svc.Login(ctx, target("mi.example"), "miauth", id("mi.example", "1", "okin", "tok2"))
+	res2, err := e.svc.Login(ctx, target("mi.example"), "miauth", id("mi.example", "1", "okin", "tok2"), true)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -432,14 +432,14 @@ func TestUnlinkCooldown(t *testing.T) {
 	e.svc.Now = func() time.Time { return now }
 	e.svc.UnlinkCooldown = 7 * 24 * time.Hour
 
-	a, err := e.svc.Login(ctx, target("mi.example"), "miauth", id("mi.example", "1", "okin", "tok1"))
+	a, err := e.svc.Login(ctx, target("mi.example"), "miauth", id("mi.example", "1", "okin", "tok1"), true)
 	if err != nil {
 		t.Fatal(err)
 	}
 	if err := e.svc.Link(ctx, a.Sub, target("mi2.example"), "miauth", id("mi2.example", "2", "okin", "tok2")); err != nil {
 		t.Fatal(err)
 	}
-	b, err := e.svc.Login(ctx, target("m.example"), "mastodon", id("m.example", "9", "other", "tok9"))
+	b, err := e.svc.Login(ctx, target("m.example"), "mastodon", id("m.example", "9", "other", "tok9"), true)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -461,7 +461,7 @@ func TestUnlinkCooldown(t *testing.T) {
 	if err := e.svc.Link(ctx, b.Sub, target("mi2.example"), "miauth", id("mi2.example", "2", "okin", "tokX")); err == nil {
 		t.Error("link to a different person accepted during cooldown")
 	}
-	if _, err := e.svc.Login(ctx, target("mi2.example"), "miauth", id("mi2.example", "2", "okin", "tokX")); err == nil {
+	if _, err := e.svc.Login(ctx, target("mi2.example"), "miauth", id("mi2.example", "2", "okin", "tokX"), true); err == nil {
 		t.Error("new person creation accepted during cooldown")
 	}
 	// The former person withdrawing does not lift the cooldown.
@@ -473,12 +473,12 @@ func TestUnlinkCooldown(t *testing.T) {
 	}
 	// One second before expiry: still blocked.
 	now = now.Add(7*24*time.Hour - time.Second)
-	if _, err := e.svc.Login(ctx, target("mi2.example"), "miauth", id("mi2.example", "2", "okin", "tokX")); err == nil {
+	if _, err := e.svc.Login(ctx, target("mi2.example"), "miauth", id("mi2.example", "2", "okin", "tokX"), true); err == nil {
 		t.Error("creation accepted just before cooldown expiry")
 	}
 	// At expiry: creation passes and the tombstone is gone.
 	now = now.Add(time.Second)
-	res, err := e.svc.Login(ctx, target("mi2.example"), "miauth", id("mi2.example", "2", "okin", "tok3"))
+	res, err := e.svc.Login(ctx, target("mi2.example"), "miauth", id("mi2.example", "2", "okin", "tok3"), true)
 	if err != nil {
 		t.Fatalf("creation at cooldown expiry refused: %v", err)
 	}
@@ -496,14 +496,14 @@ func TestUnlinkCooldown(t *testing.T) {
 func TestUnlinkCooldownDisabled(t *testing.T) {
 	e := newEnv(t, gate.Config{})
 	e.svc.UnlinkCooldown = 0
-	a, err := e.svc.Login(ctx, target("mi.example"), "miauth", id("mi.example", "1", "okin", "tok1"))
+	a, err := e.svc.Login(ctx, target("mi.example"), "miauth", id("mi.example", "1", "okin", "tok1"), true)
 	if err != nil {
 		t.Fatal(err)
 	}
 	if err := e.svc.Link(ctx, a.Sub, target("mi2.example"), "miauth", id("mi2.example", "2", "okin", "tok2")); err != nil {
 		t.Fatal(err)
 	}
-	b, err := e.svc.Login(ctx, target("m.example"), "mastodon", id("m.example", "9", "other", "tok9"))
+	b, err := e.svc.Login(ctx, target("m.example"), "mastodon", id("m.example", "9", "other", "tok9"), true)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -526,7 +526,7 @@ func TestUnlinkCooldownDisabled(t *testing.T) {
 func TestWithdrawSetsNoCooldown(t *testing.T) {
 	e := newEnv(t, gate.Config{})
 	e.svc.UnlinkCooldown = 7 * 24 * time.Hour
-	a, err := e.svc.Login(ctx, target("mi.example"), "miauth", id("mi.example", "1", "okin", "tok1"))
+	a, err := e.svc.Login(ctx, target("mi.example"), "miauth", id("mi.example", "1", "okin", "tok1"), true)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -544,10 +544,10 @@ func TestWithdrawSetsNoCooldown(t *testing.T) {
 		t.Fatal(err)
 	}
 	// Both accounts register again immediately, as new people.
-	if _, err := e.svc.Login(ctx, target("mi2.example"), "miauth", id("mi2.example", "2", "okin", "tok3")); err != nil {
+	if _, err := e.svc.Login(ctx, target("mi2.example"), "miauth", id("mi2.example", "2", "okin", "tok3"), true); err != nil {
 		t.Errorf("re-registration after withdrawal refused: %v", err)
 	}
-	if _, err := e.svc.Login(ctx, target("mi.example"), "miauth", id("mi.example", "1", "okin", "tok4")); err != nil {
+	if _, err := e.svc.Login(ctx, target("mi.example"), "miauth", id("mi.example", "1", "okin", "tok4"), true); err != nil {
 		t.Errorf("first account re-registration after withdrawal refused: %v", err)
 	}
 }
@@ -559,7 +559,7 @@ func TestWithdrawSetsNoCooldown(t *testing.T) {
 func TestLinkNotCreationGated(t *testing.T) {
 	e := newEnv(t, gate.Config{RejectBots: true, MinAgeDays: 7, PerHostPerDay: 1, GlobalPerHour: 1,
 		Deny: []string{"bad.example"}})
-	a, err := e.svc.Login(ctx, target("mi.example"), "miauth", id("mi.example", "1", "okin", "tok1"))
+	a, err := e.svc.Login(ctx, target("mi.example"), "miauth", id("mi.example", "1", "okin", "tok1"), true)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -568,7 +568,7 @@ func TestLinkNotCreationGated(t *testing.T) {
 	bot := id("mi2.example", "2", "botty", "tok2")
 	bot.Bot = true
 	bot.CreatedAt = time.Now()
-	if _, err := e.svc.Login(ctx, target("mi2.example"), "miauth", bot); err == nil {
+	if _, err := e.svc.Login(ctx, target("mi2.example"), "miauth", bot, true); err == nil {
 		t.Fatal("precondition: bot young account created a person")
 	}
 	if err := e.svc.Link(ctx, a.Sub, target("mi2.example"), "miauth", bot); err != nil {
@@ -577,5 +577,68 @@ func TestLinkNotCreationGated(t *testing.T) {
 	// The deny list still applies to linking.
 	if err := e.svc.Link(ctx, a.Sub, target("bad.example"), "miauth", id("bad.example", "3", "x", "tok3")); err == nil {
 		t.Error("link from denied host accepted")
+	}
+}
+
+// The register confirmation (spec 5): a login that would create a
+// person, without creation allowed, creates nothing and consumes
+// neither a creation-rate slot nor an admin approval; refusals that
+// can be decided before the prompt still refuse before it.
+func TestLoginNeedsConfirmConsumesNothing(t *testing.T) {
+	e := newEnv(t, gate.Config{RejectBots: true, PerHostPerDay: 1})
+	// Two prompts in a row both pass the peek: the single daily slot
+	// is not spent by asking.
+	for i := 0; i < 2; i++ {
+		res, err := e.svc.Login(ctx, target("h.example"), "miauth", id("h.example", "1", "a", "t1"), false)
+		if err != nil || !res.NeedsConfirm {
+			t.Fatalf("prompt %d: %+v %v", i, res, err)
+		}
+	}
+	if acct, _ := e.st.GetAccount(ctx, "h.example", "1", false); acct != nil {
+		t.Fatalf("person created before confirmation: %+v", acct)
+	}
+	// Confirming creates, spending the slot; the next new person on
+	// the host is refused by the rate gate before any prompt.
+	if _, err := e.svc.Login(ctx, target("h.example"), "miauth", id("h.example", "1", "a", "t1"), true); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := e.svc.Login(ctx, target("h.example"), "miauth", id("h.example", "2", "b", "t2"), false); err == nil {
+		t.Fatal("rate-full host still prompted instead of refusing")
+	}
+	// A bot is refused before the prompt, not after it.
+	bot := id("other.example", "9", "bot", "t")
+	bot.Bot = true
+	if _, err := e.svc.Login(ctx, target("other.example"), "miauth", bot, false); err == nil {
+		t.Fatal("bot prompted instead of being refused")
+	}
+	// An existing person's login never needs confirmation.
+	res, err := e.svc.Login(ctx, target("h.example"), "miauth", id("h.example", "1", "a", "t1b"), false)
+	if err != nil || res.NeedsConfirm || res.Sub == "" {
+		t.Fatalf("existing login: %+v %v", res, err)
+	}
+}
+
+func TestLoginNeedsConfirmKeepsAdminApproval(t *testing.T) {
+	e := newEnv(t, gate.Config{})
+	if err := e.st.HoldHost(ctx, "h.example", "test"); err != nil {
+		t.Fatal(err)
+	}
+	// Held and unapproved: refused before the prompt.
+	if _, err := e.svc.Login(ctx, target("h.example"), "miauth", id("h.example", "1", "a", "t1"), false); err == nil {
+		t.Fatal("held host prompted instead of refusing")
+	}
+	if err := e.st.ApproveHost(ctx, "h.example"); err != nil {
+		t.Fatal(err)
+	}
+	// Approved: prompt shows, approval not yet consumed.
+	res, err := e.svc.Login(ctx, target("h.example"), "miauth", id("h.example", "1", "a", "t1"), false)
+	if err != nil || !res.NeedsConfirm {
+		t.Fatalf("approved prompt: %+v %v", res, err)
+	}
+	if _, approved, _ := e.st.HoldInfo(ctx, "h.example"); !approved {
+		t.Fatal("prompt consumed the admin approval")
+	}
+	if _, err := e.svc.Login(ctx, target("h.example"), "miauth", id("h.example", "1", "a", "t1"), true); err != nil {
+		t.Fatal(err)
 	}
 }

@@ -69,7 +69,19 @@ func (g *Gate) HostAllowed(host string) error {
 
 // Check applies everything. newPerson says whether this login would create
 // a person (always true in stateless mode, which cannot tell).
-func (g *Gate) Check(_ context.Context, id identity.Identity, sub string, newPerson bool) error {
+func (g *Gate) Check(ctx context.Context, id identity.Identity, sub string, newPerson bool) error {
+	return g.check(ctx, id, sub, newPerson, true)
+}
+
+// Peek is Check without consuming a creation-rate slot: the register
+// confirmation asks it before showing the prompt, so declining (or
+// being refused later) does not spend the slot. The real Check at
+// creation time remains the decision.
+func (g *Gate) Peek(ctx context.Context, id identity.Identity, sub string) error {
+	return g.check(ctx, id, sub, true, false)
+}
+
+func (g *Gate) check(_ context.Context, id identity.Identity, sub string, newPerson, consume bool) error {
 	if err := g.HostAllowed(id.Host); err != nil {
 		return err
 	}
@@ -83,7 +95,7 @@ func (g *Gate) Check(_ context.Context, id identity.Identity, sub string, newPer
 		g.now().Sub(id.CreatedAt) < time.Duration(g.cfg.MinAgeDays)*24*time.Hour {
 		return &oidc.UserError{Msg: "作成から日の浅いアカウントではまだログインできません。しばらくしてからお試しください。"}
 	}
-	return g.count(id.Host, sub)
+	return g.count(id.Host, sub, consume)
 }
 
 // RateError is a creation-rate refusal. PerHost says the host's own
@@ -98,7 +110,7 @@ func (e *RateError) Error() string { return e.Msg }
 
 // count admits sub unless a window is full. The same sub is counted once
 // per window, so someone signing in again is not a second creation.
-func (g *Gate) count(host, sub string) error {
+func (g *Gate) count(host, sub string, consume bool) error {
 	g.mu.Lock()
 	defer g.mu.Unlock()
 	now := g.now()
@@ -118,10 +130,10 @@ func (g *Gate) count(host, sub string) error {
 	if !seenAll && g.cfg.GlobalPerHour > 0 && len(g.all) >= g.cfg.GlobalPerHour {
 		return &RateError{Msg: "新規登録が混み合っています。時間をおいてお試しください。"}
 	}
-	if !seenHost {
+	if consume && !seenHost {
 		hs[sub] = now
 	}
-	if !seenAll {
+	if consume && !seenAll {
 		g.all[sub] = now
 	}
 	return nil

@@ -1,7 +1,9 @@
 package oidc
 
 import (
+	"crypto/rand"
 	"encoding/base64"
+	"encoding/hex"
 	"errors"
 	"gitlab.com/okin-jp-group/fedimtx-bridge/internal/budget"
 	"gitlab.com/okin-jp-group/fedimtx-bridge/internal/identity"
@@ -31,6 +33,23 @@ type flow struct {
 	// linked to them, and success only refreshes the session's
 	// authentication time. No code is issued.
 	ReauthSub string `json:"rs,omitempty"`
+	// Pending, when set, is a proven upstream account whose login
+	// would create a new person, held in this sealed cookie while
+	// the register confirmation is shown (spec 5). The token rides
+	// here only for that prompt's lifetime (FlowTTL) so confirming
+	// does not send the person upstream again; declining revokes it.
+	Pending *pendingRegister `json:"pr,omitempty"`
+}
+
+// pendingRegister is the proven account behind the register
+// confirmation. ID is a one-time nonce: the confirming (or
+// declining) POST consumes it, so a replayed cookie or a double
+// submit cannot create twice or issue a second code.
+type pendingRegister struct {
+	ID       string            `json:"id"`
+	Method   string            `json:"m"`
+	Identity identity.Identity `json:"i"`
+	Token    string            `json:"tok,omitempty"`
 }
 
 // code is the authorization code, a sealed self-contained token (CodeTTL).
@@ -460,10 +479,28 @@ func (p *Provider) callback(w http.ResponseWriter, r *http.Request) {
 	sub := identity.Sub(p.SubKey, id.Host, id.ID)
 	claimID, localpart := id, ""
 	if p.Auth != nil {
-		res, err := p.Auth.Login(r.Context(), *f.Target, method, id)
+		res, err := p.Auth.Login(r.Context(), *f.Target, method, id, false)
 		if err != nil {
 			slog.Info("login refused", "acct", id.Acct(), "err", err)
 			p.page(w, http.StatusForbidden, pageData{Error: userMessage(err, "このアカウントではログインできません。")})
+			return
+		}
+		if res.NeedsConfirm {
+			// This login would create a new person (spec 5): ask
+			// first, so someone who already has an account here
+			// does not grow a second Matrix account by accident.
+			// Stateless mode has no Auth and never reaches this.
+			nonce := make([]byte, 16)
+			if _, err := rand.Read(nonce); err != nil {
+				http.Error(w, "internal error", http.StatusInternalServerError)
+				return
+			}
+			f.Pending = &pendingRegister{ID: hex.EncodeToString(nonce), Method: method, Identity: id, Token: id.Token}
+			if err := p.setFlow(w, f); err != nil {
+				http.Error(w, "internal error", http.StatusInternalServerError)
+				return
+			}
+			p.registerPage(w, f)
 			return
 		}
 		sub, claimID, localpart = res.Sub, res.Identity, res.Localpart
@@ -480,6 +517,13 @@ func (p *Provider) callback(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
+	p.issueCode(w, r, f, sub, claimID, localpart, revokeFailed)
+}
+
+// issueCode seals the authorization code and returns the browser to
+// the downstream client. Shared by the callback and the register
+// confirmation, which arrive here by different routes.
+func (p *Provider) issueCode(w http.ResponseWriter, r *http.Request, f *flow, sub string, claimID identity.Identity, localpart string, revokeFailed bool) {
 	if localpart == "" {
 		localpart = p.Localpart(claimID)
 	}
@@ -493,7 +537,7 @@ func (p *Provider) callback(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "internal error", http.StatusInternalServerError)
 		return
 	}
-	slog.Info("login", "acct", id.Acct(), "client", f.ClientID)
+	slog.Info("login", "acct", claimID.Acct(), "client", f.ClientID)
 	q := url.Values{"code": {v}, "iss": {p.Issuer}}
 	if f.State != "" {
 		q.Set("state", f.State)
@@ -598,6 +642,7 @@ type pageData struct {
 	Form   bool
 	Handle string
 	Error  string
+	Notice string
 	Busy   bool // budget refusal on the callback: reloading retries
 	// Dest is the host of the redirect_uri this login returns to,
 	// shown so a person arriving from any client can tell which
@@ -629,6 +674,7 @@ button{margin-top:.8rem;padding:.6rem 1.2rem;font-size:1rem}` + pageCSS + `</sty
 <h1>Fediverse アカウントでログイン</h1>
 {{if .Dest}}<p>戻り先: {{.Dest}}</p>{{end}}
 {{if .Error}}<p class="err">{{.Error}}</p>{{end}}
+{{if .Notice}}<p class="notice">{{.Notice}}</p>{{end}}
 {{if .Form}}<form method="post" action="/authorize">
 <label for="handle">アカウント(@user@example.com)かサーバー名</label>
 <input id="handle" name="handle" value="{{.Handle}}" autocomplete="username" autofocus required>
@@ -640,3 +686,116 @@ button{margin-top:.8rem;padding:.6rem 1.2rem;font-size:1rem}` + pageCSS + `</sty
 {{if .AccountLink}}<p><small><a href="/account">アカウントの紐付け管理</a></small></p>{{end}}
 ` + footerTmpl + `
 </body></html>`))
+
+// registerPage asks whether an existing account is being forgotten
+// before a new person is created (spec 5).
+func (p *Provider) registerPage(w http.ResponseWriter, f *flow) {
+	w.Header().Set("Content-Type", "text/html; charset=utf-8")
+	_ = registerTmpl.Execute(w, struct {
+		Acct, Dest, OperatorURL string
+	}{f.Pending.Identity.Acct(), hostOf(f.RedirectURI), p.OperatorURL})
+}
+
+var registerTmpl = template.Must(template.New("register").Parse(`<!doctype html>
+<html lang="ja"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>既存のアカウントはありませんか？</title>
+<style>body{max-width:28rem}
+button{margin-top:.8rem;padding:.6rem 1.2rem;font-size:1rem}` + pageCSS + `</style></head><body>
+<h1>既存のアカウントはありませんか？</h1>
+{{if .Dest}}<p>戻り先: {{.Dest}}</p>{{end}}
+<p>{{.Acct}} はまだ紐づいていません。このまま進むと新しいアカウントが作られます。</p>
+<p><small>既にアカウントがある場合は、そちらでログインしてから紐付け管理でこのアカウントを追加すると、同じアカウントを使い続けられます。</small></p>
+<form method="post" action="/register">
+<button type="submit" name="action" value="existing">既存のアカウントでログインする</button>
+<button type="submit" name="action" value="register">新規登録する</button>
+</form>
+` + footerTmpl + `
+</body></html>`))
+
+// consumePending spends a register-confirmation nonce once.
+func (p *Provider) consumePending(id string) bool {
+	p.consumedMu.Lock()
+	defer p.consumedMu.Unlock()
+	if p.consumed == nil {
+		p.consumed = map[string]time.Time{}
+	}
+	now := p.now()
+	for k, t := range p.consumed {
+		if now.Sub(t) > FlowTTL {
+			delete(p.consumed, k)
+		}
+	}
+	if _, spent := p.consumed[id]; spent {
+		return false
+	}
+	p.consumed[id] = now
+	return true
+}
+
+// register answers the confirmation: create the person and continue
+// downstream, or abandon creation and go back to the login form so
+// the person can sign in with the account they already have (and add
+// this one afterwards from /account). The proven account is not kept
+// across that detour: holding it while another login happens would
+// need state the bridge deliberately does not keep, and re-proving
+// it from /account is one upstream round trip.
+func (p *Provider) register(w http.ResponseWriter, r *http.Request) {
+	if o := r.Header.Get("Origin"); o != "" && o != originOf(p.Issuer) {
+		http.Error(w, "cross-origin request", http.StatusForbidden)
+		return
+	}
+	f, ok := p.getFlow(r)
+	if !ok || f.Pending == nil || f.Target == nil || p.Auth == nil {
+		p.page(w, http.StatusBadRequest, pageData{Error: "ログインの有効期限が切れました。ログインし直してください。"})
+		return
+	}
+	if !p.consumePending(f.Pending.ID) {
+		p.clearFlow(w)
+		p.page(w, http.StatusBadRequest, pageData{Error: "この確認は既に済んでいます。ログインし直してください。"})
+		return
+	}
+	pending := f.Pending
+	switch r.PostFormValue("action") {
+	case "existing":
+		// Give the proven account's token back: nothing is created
+		// and nothing is kept.
+		if pending.Token != "" {
+			if up, ok := p.Upstreams[pending.Method]; ok {
+				if err := up.Revoke(r.Context(), *f.Target, pending.Token); err != nil {
+					slog.Warn("upstream revoke of declined registration failed", "host", f.Target.Host, "err", err)
+				}
+			}
+		}
+		f.Pending, f.Target, f.Up = nil, nil, nil
+		if err := p.setFlow(w, f); err != nil {
+			http.Error(w, "internal error", http.StatusInternalServerError)
+			return
+		}
+		p.page(w, http.StatusOK, pageData{Form: true, Dest: hostOf(f.RedirectURI),
+			Notice: "既存のアカウントでログインしてください。ログイン後、アカウントの紐付け管理から今回のアカウントを追加できます。"})
+	case "register":
+		p.clearFlow(w)
+		id := pending.Identity
+		id.Token = pending.Token
+		res, err := p.Auth.Login(r.Context(), *f.Target, pending.Method, id, true)
+		if err != nil {
+			slog.Info("register refused", "acct", id.Acct(), "err", err)
+			p.page(w, http.StatusForbidden, pageData{Error: userMessage(err, "このアカウントではログインできません。")})
+			return
+		}
+		if res.NeedsConfirm {
+			// Creation was allowed, so this is a bug or a race with
+			// another creation; do not loop the prompt.
+			p.page(w, http.StatusForbidden, pageData{Error: "このアカウントではログインできません。"})
+			return
+		}
+		if p.Session {
+			p.setSession(w, res.Sub, res.SessionGen)
+		}
+		slog.Info("login", "acct", id.Acct(), "client", f.ClientID, "registered", true)
+		p.issueCode(w, r, f, res.Sub, res.Identity, res.Localpart, false)
+	default:
+		p.page(w, http.StatusBadRequest, pageData{Error: "ログインし直してください。"})
+	}
+}

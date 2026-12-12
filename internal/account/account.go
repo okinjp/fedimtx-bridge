@@ -156,8 +156,12 @@ func (s *Service) acctConflict(ctx context.Context, id identity.Identity) error 
 	return nil
 }
 
-// Login finds or creates the person for one upstream login.
-func (s *Service) Login(ctx context.Context, t oidc.Target, method string, id identity.Identity) (oidc.AuthResult, error) {
+// Login finds or creates the person for one upstream login. With
+// allowCreate false, a login that would create a person returns
+// NeedsConfirm instead (after the creation checks, consuming none of
+// them), so the provider can ask "既存のアカウントはありませんか？"
+// before a second Matrix account appears by accident (spec 5).
+func (s *Service) Login(ctx context.Context, t oidc.Target, method string, id identity.Identity, allowCreate bool) (oidc.AuthResult, error) {
 	if err := s.Gate.HostAllowed(id.Host); err != nil {
 		return oidc.AuthResult{}, err
 	}
@@ -171,7 +175,7 @@ func (s *Service) Login(ctx context.Context, t oidc.Target, method string, id id
 	if existing != nil {
 		return s.loginExisting(ctx, t, method, id, *existing)
 	}
-	return s.loginNew(ctx, t, method, id)
+	return s.loginNew(ctx, t, method, id, allowCreate)
 }
 
 func (s *Service) loginExisting(ctx context.Context, t oidc.Target, method string, id identity.Identity, existing store.Account) (oidc.AuthResult, error) {
@@ -198,7 +202,7 @@ func (s *Service) loginExisting(ctx context.Context, t oidc.Target, method strin
 		SessionGen: person.SessionGen}, nil
 }
 
-func (s *Service) loginNew(ctx context.Context, t oidc.Target, method string, id identity.Identity) (oidc.AuthResult, error) {
+func (s *Service) loginNew(ctx context.Context, t oidc.Target, method string, id identity.Identity, allowCreate bool) (oidc.AuthResult, error) {
 	// The unlink cooldown first: a refused creation must not consume
 	// an admin's host approval or a creation-rate slot (spec 6).
 	if err := s.checkCooldown(ctx, id, ""); err != nil {
@@ -208,18 +212,45 @@ func (s *Service) loginNew(ctx context.Context, t oidc.Target, method string, id
 	if err != nil {
 		return oidc.AuthResult{}, err
 	}
-	if approved {
-		// Admin approval consumed: fresh creation window for this host.
-		s.Gate.ResetHost(id.Host)
-		_ = s.Store.ClearHold(ctx, id.Host)
-		_ = s.Store.Audit(ctx, "host_approved", "", id.Acct(), "")
-	}
 	if held {
 		return oidc.AuthResult{}, &oidc.UserError{Msg: "このサーバーからの新規登録は現在保留中です。管理者の承認をお待ちください。"}
 	}
 	// The sub formula is the stateless one, so moving modes keeps the
 	// downstream link (spec 4).
 	sub := identity.Sub(s.SubKey, id.Host, id.ID)
+	if !allowCreate {
+		// Confirmation prompt first (spec 5): every refusal that can
+		// be decided now is decided now, but nothing is consumed --
+		// not the admin approval, not a creation-rate slot -- so
+		// declining costs the person and the host nothing. The
+		// confirming call re-runs all of it for real.
+		if err := s.Gate.Peek(ctx, id, sub); err != nil {
+			var rate *gate.RateError
+			if errors.As(err, &rate) && !rate.PerHost {
+				return oidc.AuthResult{}, &oidc.UserError{Msg: rate.Msg}
+			}
+			if errors.As(err, &rate) {
+				// Per-host window full: hold now, as the creating
+				// call would, rather than prompting for a
+				// registration that cannot proceed.
+				if herr := s.Store.HoldHost(ctx, id.Host, "per-host creation rate exceeded"); herr != nil {
+					slog.Warn("hold host failed", "host", id.Host, "err", herr)
+				} else {
+					slog.Warn("host held for admin approval", "host", id.Host)
+					_ = s.Store.Audit(ctx, "host_held", "", id.Acct(), "per-host creation rate exceeded")
+				}
+				return oidc.AuthResult{}, &oidc.UserError{Msg: "このサーバーからの新規登録が混み合ったため保留しました。管理者の承認後にログインできます。"}
+			}
+			return oidc.AuthResult{}, err
+		}
+		return oidc.AuthResult{NeedsConfirm: true}, nil
+	}
+	if approved {
+		// Admin approval consumed: fresh creation window for this host.
+		s.Gate.ResetHost(id.Host)
+		_ = s.Store.ClearHold(ctx, id.Host)
+		_ = s.Store.Audit(ctx, "host_approved", "", id.Acct(), "")
+	}
 	if err := s.Gate.Check(ctx, id, sub, true); err != nil {
 		var rate *gate.RateError
 		if errors.As(err, &rate) && rate.PerHost {

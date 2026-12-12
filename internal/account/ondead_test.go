@@ -86,7 +86,7 @@ func (e *env) revive(t *testing.T, sub, host, uid string) {
 func TestOnDeadNoneTouchesNothing(t *testing.T) {
 	e := newEnv(t, gate.Config{})
 	f := e.withMatrix(OnDeadPolicy{}) // all none, the default
-	res, err := e.svc.Login(ctx, target("mi.example"), "miauth", id("mi.example", "1", "okin", "tok"))
+	res, err := e.svc.Login(ctx, target("mi.example"), "miauth", id("mi.example", "1", "okin", "tok"), true)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -103,7 +103,7 @@ func TestOnDeadNoneTouchesNothing(t *testing.T) {
 func TestOnDeadLockAndAutoUnlock(t *testing.T) {
 	e := newEnv(t, gate.Config{})
 	f := e.withMatrix(OnDeadPolicy{Suspended: "lock"})
-	res, err := e.svc.Login(ctx, target("mi.example"), "miauth", id("mi.example", "1", "okin", "tok"))
+	res, err := e.svc.Login(ctx, target("mi.example"), "miauth", id("mi.example", "1", "okin", "tok"), true)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -132,7 +132,7 @@ func TestOnDeadLockAndAutoUnlock(t *testing.T) {
 func TestOnDeadLogoutOncePerDeath(t *testing.T) {
 	e := newEnv(t, gate.Config{})
 	f := e.withMatrix(OnDeadPolicy{Deleted: "logout"})
-	res, err := e.svc.Login(ctx, target("mi.example"), "miauth", id("mi.example", "1", "okin", "tok"))
+	res, err := e.svc.Login(ctx, target("mi.example"), "miauth", id("mi.example", "1", "okin", "tok"), true)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -157,7 +157,7 @@ func TestOnDeadLogoutOncePerDeath(t *testing.T) {
 func TestOnDeadStrongestActionAndLivingAccount(t *testing.T) {
 	e := newEnv(t, gate.Config{})
 	f := e.withMatrix(OnDeadPolicy{Suspended: "lock", Deleted: "logout"})
-	res, err := e.svc.Login(ctx, target("mi.example"), "miauth", id("mi.example", "1", "okin", "tok"))
+	res, err := e.svc.Login(ctx, target("mi.example"), "miauth", id("mi.example", "1", "okin", "tok"), true)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -180,7 +180,7 @@ func TestOnDeadNeverLocksAdminOrProtected(t *testing.T) {
 	e := newEnv(t, gate.Config{})
 	f := e.withMatrix(OnDeadPolicy{Suspended: "lock", Deleted: "logout"})
 	f.admins["@okin=mi.example:fediu.casa"] = true
-	res, err := e.svc.Login(ctx, target("mi.example"), "miauth", id("mi.example", "1", "okin", "tok"))
+	res, err := e.svc.Login(ctx, target("mi.example"), "miauth", id("mi.example", "1", "okin", "tok"), true)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -192,7 +192,7 @@ func TestOnDeadNeverLocksAdminOrProtected(t *testing.T) {
 	e2 := newEnv(t, gate.Config{})
 	f2 := e2.withMatrix(OnDeadPolicy{Deleted: "logout"})
 	e2.svc.MatrixProtect = []string{"@okin=mi.example:fediu.casa"}
-	res2, err := e2.svc.Login(ctx, target("mi.example"), "miauth", id("mi.example", "1", "okin", "tok"))
+	res2, err := e2.svc.Login(ctx, target("mi.example"), "miauth", id("mi.example", "1", "okin", "tok"), true)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -205,7 +205,7 @@ func TestOnDeadNeverLocksAdminOrProtected(t *testing.T) {
 func TestOnDeadFailureRetriesAndNotFoundSettles(t *testing.T) {
 	e := newEnv(t, gate.Config{})
 	f := e.withMatrix(OnDeadPolicy{Suspended: "lock"})
-	res, err := e.svc.Login(ctx, target("mi.example"), "miauth", id("mi.example", "1", "okin", "tok"))
+	res, err := e.svc.Login(ctx, target("mi.example"), "miauth", id("mi.example", "1", "okin", "tok"), true)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -234,7 +234,7 @@ func TestOnDeadFailureRetriesAndNotFoundSettles(t *testing.T) {
 	e2 := newEnv(t, gate.Config{})
 	f2 := e2.withMatrix(OnDeadPolicy{Suspended: "lock"})
 	f2.notFnd = true
-	res2, err := e2.svc.Login(ctx, target("mi.example"), "miauth", id("mi.example", "1", "okin", "tok"))
+	res2, err := e2.svc.Login(ctx, target("mi.example"), "miauth", id("mi.example", "1", "okin", "tok"), true)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -253,7 +253,7 @@ func TestOnDeadFailureRetriesAndNotFoundSettles(t *testing.T) {
 func TestOnDeadRecordedMatrixUserAndWithdrawUnlocks(t *testing.T) {
 	e := newEnv(t, gate.Config{})
 	f := e.withMatrix(OnDeadPolicy{Suspended: "lock"})
-	res, err := e.svc.Login(ctx, target("mi.example"), "miauth", id("mi.example", "1", "okin", "tok"))
+	res, err := e.svc.Login(ctx, target("mi.example"), "miauth", id("mi.example", "1", "okin", "tok"), true)
 	if err != nil {
 		t.Fatal(err)
 	}
