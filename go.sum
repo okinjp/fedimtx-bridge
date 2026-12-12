@@ -34,8 +34,8 @@ github.com/stretchr/testify v1.3.0/go.mod h1:M5WIy9Dh21IEIfnGCwXGc5bZfKNJtfHm1UV
 github.com/stretchr/testify v1.7.0/go.mod h1:6Fq8oRcR53rry900zMqJjRRixrwX3KX962/h/Wwjteg=
 github.com/stretchr/testify v1.8.1 h1:w7B6lhMri9wdJUVmEZPGGhZzrYTPvgJArz7wNPgYKsk=
 github.com/stretchr/testify v1.8.1/go.mod h1:w2LPCIKwWwSfY2zedu0+kehJoqGctiVI29o6fzry7u4=
-gitlab.com/okin-jp-group/fediprobe v0.0.0-20261207161003-41322715c124 h1:3ZiSw9avXYj1+OH+G6CdT0ymBjiD/5hdwppWsY1/dic=
-gitlab.com/okin-jp-group/fediprobe v0.0.0-20261207161003-41322715c124/go.mod h1:ldCdTP7he1Q2GnNtMG2hu1Xz9RDT1vlWp8/TIsU+bJE=
+gitlab.com/okin-jp-group/fediprobe v0.0.0-20261211142351-21dc745b1183 h1:SfbsWJegKlXhm4hFvUtYGcqlgGwxvqaBRxh3u3Zq/Is=
+gitlab.com/okin-jp-group/fediprobe v0.0.0-20261211142351-21dc745b1183/go.mod h1:ldCdTP7he1Q2GnNtMG2hu1Xz9RDT1vlWp8/TIsU+bJE=
 golang.org/x/crypto v0.37.0 h1:kJNSjF/Xp7kU0iB2Z+9viTPMW4EqqsrywMXLJOOsXSE=
 golang.org/x/crypto v0.37.0/go.mod h1:vg+k43peMZ0pUMhYmVAWysMK35e6ioLh3wB8ZCAfbVc=
 golang.org/x/mod v0.42.0 h1:ICeL3t2L30ljSPHHxDnR4fqVcBt/zR2zJAb9juavmQg=
