@@ -175,16 +175,21 @@ type Provider struct {
 	// OperatorURL, when set, is linked as 運用者情報 in the footer of
 	// every browser page.
 	OperatorURL string
-	Keys        *keys.Set
-	Clients     map[string]*Client
-	Flow        *seal.Sealer // cookie key
-	Code        *seal.Sealer // code key
-	SubKey      []byte
-	Localpart   func(id identity.Identity) string
-	Claims      identity.Options
-	Resolver    Resolver
-	Upstreams   map[string]Upstream
-	Gate        Gate
+	// MatrixServerName is the server_name part of Matrix user IDs
+	// (@localpart:server_name), shown on the pending-link question so
+	// the person sees which Matrix account the new account would join.
+	// Empty shows @localpart only.
+	MatrixServerName string
+	Keys             *keys.Set
+	Clients          map[string]*Client
+	Flow             *seal.Sealer // cookie key
+	Code             *seal.Sealer // code key
+	SubKey           []byte
+	Localpart        func(id identity.Identity) string
+	Claims           identity.Options
+	Resolver         Resolver
+	Upstreams        map[string]Upstream
+	Gate             Gate
 	// Canonical gives the canonical host of a logged-in account (spec 4).
 	// nil keeps the host the resolver found.
 	Canonical func(ctx context.Context, t Target, id identity.Identity) (string, error)

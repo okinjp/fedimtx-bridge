@@ -828,8 +828,8 @@ var registerTmpl = template.Must(template.New("register").Parse(`<!doctype html>
 button{margin-top:.8rem;padding:.6rem 1.2rem;font-size:1rem}` + pageCSS + `</style></head><body>
 <h1>既存のアカウントはありませんか？</h1>
 {{if .Dest}}<p>戻り先: {{.Dest}}</p>{{end}}
-<p>{{.Acct}} はまだ紐づいていません。このまま進むと新しいアカウントが作られます。</p>
-<p><small>既にアカウントがある場合は、そちらでログインすると、このアカウントを紐付けるか確認します。</small></p>
+<p>{{.Acct}} はまだ紐づいていません。このまま進むと新しい Matrix アカウントが作られます。</p>
+<p><small>既に Matrix アカウントがある場合は、そちらでログインすると、{{.Acct}} を紐付けるか確認します。</small></p>
 <form method="post" action="/register">
 <button type="submit" name="action" value="existing">既存のアカウントでログインする</button>
 <button type="submit" name="action" value="register">新規登録する</button>
@@ -935,9 +935,26 @@ func (p *Provider) register(w http.ResponseWriter, r *http.Request) {
 func (p *Provider) pendingLinkPage(w http.ResponseWriter, f *flow, errMsg string) {
 	w.Header().Set("Content-Type", "text/html; charset=utf-8")
 	_ = pendingLinkTmpl.Execute(w, struct {
-		Acct, Dest, Error, OperatorURL string
-		Failed                         bool
-	}{f.PendingLink.Identity.Acct(), hostOf(f.RedirectURI), errMsg, p.OperatorURL, f.PendingLink.Failed})
+		Acct, MatrixID, Dest, Error, OperatorURL string
+		Failed                                   bool
+	}{f.PendingLink.Identity.Acct(), p.matrixID(f.PendingLink), hostOf(f.RedirectURI), errMsg, p.OperatorURL, f.PendingLink.Failed})
+}
+
+// matrixID names the existing person's Matrix account for the link
+// question: @localpart:server_name, or @localpart alone when no
+// server_name is configured, so the page never invents a domain.
+func (p *Provider) matrixID(pl *pendingLink) string {
+	lp := pl.Localpart
+	if lp == "" && p.Localpart != nil {
+		lp = p.Localpart(pl.Claim)
+	}
+	if lp == "" {
+		return "このアカウント"
+	}
+	if p.MatrixServerName == "" {
+		return "@" + lp
+	}
+	return "@" + lp + ":" + p.MatrixServerName
 }
 
 var pendingLinkTmpl = template.Must(template.New("pendinglink").Parse(`<!doctype html>
@@ -954,7 +971,7 @@ button{margin-top:.8rem;padding:.6rem 1.2rem;font-size:1rem}` + pageCSS + `</sty
 <button type="submit" name="action" value="skip">続ける</button>
 </form>
 {{else}}
-<p>{{.Acct}} をこのアカウントに紐付けますか？</p>
+<p>{{.Acct}} を {{.MatrixID}} に紐付けますか？</p>
 <form method="post" action="/pending-link">
 <button type="submit" name="action" value="link">紐付ける</button>
 <button type="submit" name="action" value="skip">紐付けない</button>

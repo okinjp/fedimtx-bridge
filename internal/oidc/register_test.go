@@ -129,7 +129,11 @@ func toLinkPrompt(t *testing.T, e *env, fa *fakeAuth) string {
 	}
 	defer resp2.Body.Close()
 	b2, _ := io.ReadAll(resp2.Body)
-	if resp2.StatusCode != http.StatusOK || !strings.Contains(string(b2), "okin@mi.example をこのアカウントに紐付けますか？") {
+	want := "okin@mi.example を @fixed=localpart に紐付けますか？"
+	if e.p.MatrixServerName != "" {
+		want = "okin@mi.example を @fixed=localpart:" + e.p.MatrixServerName + " に紐付けますか？"
+	}
+	if resp2.StatusCode != http.StatusOK || !strings.Contains(string(b2), want) || strings.Contains(string(b2), "このアカウントに紐付け") {
 		t.Fatalf("expected link question, got %d %s", resp2.StatusCode, b2)
 	}
 	if len(fa.linked) != 0 {
@@ -347,4 +351,17 @@ func TestRegisterPromptOnlyForNewPersonInDBMode(t *testing.T) {
 	if u2.Query().Get("code") == "" {
 		t.Fatalf("stateless login did not return a code: %s", u2)
 	}
+}
+
+// The link question names the existing person's Matrix account:
+// @localpart:server_name when configured (the helper asserts the
+// @localpart-only form otherwise, and that the ambiguous wording is
+// gone either way).
+func TestPendingLinkQuestionNamesMatrixAccount(t *testing.T) {
+	e := newEnv(t)
+	fa := &fakeAuth{}
+	e.p.Auth, e.p.Accounts, e.p.Session = fa, fa, true
+	e.p.MatrixServerName = "fediu.casa"
+	e.up.id.Token = "upstream-token"
+	toLinkPrompt(t, e, fa)
 }

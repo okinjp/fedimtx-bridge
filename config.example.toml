@@ -112,8 +112,9 @@ host_gone = "none"
 # 通るので https を使う(http は閉じたネットワークのラボ用)。
 # base_url = "https://fediu.casa"
 # ユーザー ID の @localpart:server_name の部分。base_url のホストと
-# 違うことがある。whois の associate 文にも使うので、on_dead が
-# none でも書いておくとよい。
+# 違うことがある。whois の associate 文と紐付け確認画面の表示にも
+# 使うので、on_dead が none でも書いておくとよい(未設定なら
+# 確認画面は @localpart のみ表示)。
 # server_name = "fediu.casa"
 # 運用者情報のページ。全ページのフッターにリンクが出る(任意、https のみ)
 # operator_url = "https://example.invalid/about"
