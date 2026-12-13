@@ -170,7 +170,7 @@ func ClientPage(clientID, redirect, name string) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 		w.Header().Set("Link", "<"+redirect+">; rel=\"redirect_uri\"")
 		w.Header().Set("Content-Type", "text/html; charset=utf-8")
-		w.Header().Set("Cache-Control", "public, max-age=3600")
+		w.Header().Set("Cache-Control", "public, max-age=3600, no-transform")
 		_ = clientTmpl.Execute(w, struct{ ID, Redirect, Name string }{clientID, redirect, name})
 	})
 }

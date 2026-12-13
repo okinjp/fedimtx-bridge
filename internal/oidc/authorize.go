@@ -736,8 +736,19 @@ func userMessage(err error, fallback string) string {
 	return fallback
 }
 
-func (p *Provider) notice(w http.ResponseWriter, dest, server string) {
+// htmlPageHeader marks a bridge HTML page. no-transform keeps
+// proxies from rewriting the page: Cloudflare's email obfuscation
+// otherwise masks account names that look like mail addresses
+// (@user@host, @localpart:server, even the @user@example.com
+// example in the login form label) as [email protected]. The pages
+// carry flow state, so they are no-store as well.
+func htmlPageHeader(w http.ResponseWriter) {
 	w.Header().Set("Content-Type", "text/html; charset=utf-8")
+	w.Header().Set("Cache-Control", "no-store, no-transform")
+}
+
+func (p *Provider) notice(w http.ResponseWriter, dest, server string) {
+	htmlPageHeader(w)
 	_ = noticeTmpl.Execute(w, struct{ Dest, Server, OperatorURL string }{dest, server, p.OperatorURL})
 }
 
@@ -775,7 +786,7 @@ type pageData struct {
 
 func (p *Provider) page(w http.ResponseWriter, status int, d pageData) {
 	d.OperatorURL = p.OperatorURL
-	w.Header().Set("Content-Type", "text/html; charset=utf-8")
+	htmlPageHeader(w)
 	w.WriteHeader(status)
 	_ = pageTmpl.Execute(w, d)
 }
@@ -867,7 +878,7 @@ func (p *Provider) matrixLinkOffered() bool {
 // account, and — when configured — sign in with the Matrix account
 // itself, its form shown in place (spec 11).
 func (p *Provider) registerPage(w http.ResponseWriter, f *flow, errMsg, matrixUser string) {
-	w.Header().Set("Content-Type", "text/html; charset=utf-8")
+	htmlPageHeader(w)
 	_ = registerTmpl.Execute(w, struct {
 		Acct, Dest, Error, MatrixUser, OperatorURL string
 		MatrixForm                                 bool
@@ -1089,7 +1100,7 @@ func (p *Provider) registerMatrix(w http.ResponseWriter, r *http.Request, f *flo
 // account to the proven Matrix account (spec 11), in the same shape
 // as the pending-link question. Linking is never silent.
 func (p *Provider) pendingMatrixPage(w http.ResponseWriter, f *flow, errMsg string) {
-	w.Header().Set("Content-Type", "text/html; charset=utf-8")
+	htmlPageHeader(w)
 	_ = pendingMatrixTmpl.Execute(w, struct {
 		Acct, MatrixID, Dest, Error, OperatorURL string
 	}{f.PendingMatrix.Identity.Acct(), f.PendingMatrix.MatrixID, hostOf(f.RedirectURI), errMsg, p.OperatorURL})
@@ -1198,7 +1209,7 @@ func (p *Provider) pendingMatrix(w http.ResponseWriter, r *http.Request) {
 // both-sides proof /account linking requires, without proving the
 // new account again. Linking is never silent.
 func (p *Provider) pendingLinkPage(w http.ResponseWriter, f *flow, errMsg string) {
-	w.Header().Set("Content-Type", "text/html; charset=utf-8")
+	htmlPageHeader(w)
 	_ = pendingLinkTmpl.Execute(w, struct {
 		Acct, MatrixID, Dest, Error, OperatorURL string
 		Failed                                   bool

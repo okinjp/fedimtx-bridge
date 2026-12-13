@@ -19,6 +19,12 @@ func TestLoginPageUI(t *testing.T) {
 	}
 	body, _ := io.ReadAll(resp.Body)
 	resp.Body.Close()
+	// no-transform stops Cloudflare's email obfuscation from
+	// masking @user@host account names (and the form's example)
+	// as [email protected].
+	if cc := resp.Header.Get("Cache-Control"); !strings.Contains(cc, "no-transform") {
+		t.Errorf("Cache-Control %q, want no-transform", cc)
+	}
 	s := string(body)
 	for _, want := range []string{
 		"戻り先: fediu.casa",

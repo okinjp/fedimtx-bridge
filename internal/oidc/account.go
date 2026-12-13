@@ -82,7 +82,7 @@ func (p *Provider) renderAccountReauth(w http.ResponseWriter, r *http.Request, s
 		p.page(w, http.StatusForbidden, pageData{Error: "ブリッジへのログインが必要です。まず通常のログインを済ませてください。"})
 		return
 	}
-	w.Header().Set("Content-Type", "text/html; charset=utf-8")
+	htmlPageHeader(w)
 	_ = accountTmpl.Execute(w, accountPageData{
 		Accounts: accts, Notice: notice, Error: errMsg, Reauth: reauth,
 		OperatorURL: p.OperatorURL,
