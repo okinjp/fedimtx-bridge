@@ -251,8 +251,7 @@ func (p *Provider) authorize(w http.ResponseWriter, r *http.Request) {
 
 // login takes the handle and sends the browser upstream.
 func (p *Provider) login(w http.ResponseWriter, r *http.Request) {
-	if o := r.Header.Get("Origin"); o != "" && o != originOf(p.Issuer) {
-		http.Error(w, "cross-origin request", http.StatusForbidden)
+	if !sameOrigin(w, r, p.Issuer) {
 		return
 	}
 	f, ok := p.getFlow(r)
@@ -941,8 +940,7 @@ func (p *Provider) consumePending(id string) bool {
 // already have; that login then asks whether to link the held
 // account (spec 5), so it does not need proving again.
 func (p *Provider) register(w http.ResponseWriter, r *http.Request) {
-	if o := r.Header.Get("Origin"); o != "" && o != originOf(p.Issuer) {
-		http.Error(w, "cross-origin request", http.StatusForbidden)
+	if !sameOrigin(w, r, p.Issuer) {
 		return
 	}
 	f, ok := p.getFlow(r)
@@ -1132,8 +1130,7 @@ button{display:block;margin-top:.8rem;padding:.6rem 1.2rem;font-size:1rem}` + pa
 // refused link keeps the question, under a fresh nonce, so the
 // person can retry or decline.
 func (p *Provider) pendingMatrix(w http.ResponseWriter, r *http.Request) {
-	if o := r.Header.Get("Origin"); o != "" && o != originOf(p.Issuer) {
-		http.Error(w, "cross-origin request", http.StatusForbidden)
+	if !sameOrigin(w, r, p.Issuer) {
 		return
 	}
 	f, ok := p.getFlow(r)
@@ -1262,8 +1259,7 @@ button{margin-top:.8rem;padding:.6rem 1.2rem;font-size:1rem}` + pageCSS + `</sty
 // cooldown and conflicts are judged again at link time by
 // Auth.Link, exactly as from /account.
 func (p *Provider) pendingLink(w http.ResponseWriter, r *http.Request) {
-	if o := r.Header.Get("Origin"); o != "" && o != originOf(p.Issuer) {
-		http.Error(w, "cross-origin request", http.StatusForbidden)
+	if !sameOrigin(w, r, p.Issuer) {
 		return
 	}
 	f, ok := p.getFlow(r)

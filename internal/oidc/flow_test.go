@@ -353,8 +353,14 @@ func TestCrossOriginLoginRefused(t *testing.T) {
 	req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
 	req.Header.Set("Origin", "https://evil.example")
 	resp, _ := e.c.Do(req)
+	b, _ := io.ReadAll(resp.Body)
 	if resp.StatusCode != http.StatusForbidden {
 		t.Errorf("cross-origin: %d", resp.StatusCode)
+	}
+	// The refusal names the offending Origin so a misconfigured
+	// issuer is diagnosable from the error page.
+	if !strings.Contains(string(b), "https://evil.example") {
+		t.Errorf("cross-origin body does not name the Origin: %s", b)
 	}
 }
 

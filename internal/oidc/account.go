@@ -151,9 +151,15 @@ func (p *Provider) startUpstream(w http.ResponseWriter, r *http.Request, sub, in
 	return true
 }
 
+// sameOrigin is the CSRF check on every form POST: a present Origin
+// header must be the issuer's own origin. The refusal names both
+// values (neither is secret) so a misconfigured issuer or a page
+// reached under another hostname is diagnosable from the error page
+// alone, instead of a bare "cross-origin request".
 func sameOrigin(w http.ResponseWriter, r *http.Request, issuer string) bool {
 	if o := r.Header.Get("Origin"); o != "" && o != originOf(issuer) {
-		http.Error(w, "cross-origin request", http.StatusForbidden)
+		slog.Warn("cross-origin POST refused", "origin", o, "issuer_origin", originOf(issuer), "path", r.URL.Path)
+		http.Error(w, "cross-origin request: Origin "+o+" does not match issuer "+originOf(issuer), http.StatusForbidden)
 		return false
 	}
 	return true
