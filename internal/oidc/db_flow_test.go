@@ -31,6 +31,10 @@ type fakeAuth struct {
 	// NeedsConfirm, like a first-ever account in DB mode.
 	newPerson bool
 	creates   int
+	// matrixLinks records RegisterMatrix calls as mxid:acct;
+	// matrixLinkErr refuses them before any associate runs.
+	matrixLinks   []string
+	matrixLinkErr error
 }
 
 func (f *fakeAuth) generation() int64 {
@@ -68,6 +72,21 @@ func (f *fakeAuth) Reauth(_ context.Context, sub string, _ Target, _ string, id 
 		return 0, f.reauthErr
 	}
 	return f.generation(), nil
+}
+
+// RegisterMatrix mirrors the real order: associate first, and only
+// a successful associate creates (creates counts it).
+func (f *fakeAuth) RegisterMatrix(_ context.Context, _ Target, _ string, id identity.Identity, mxid string, associate func(sub string) error) (AuthResult, error) {
+	if f.matrixLinkErr != nil {
+		return AuthResult{}, f.matrixLinkErr
+	}
+	if err := associate("person-sub"); err != nil {
+		return AuthResult{}, err
+	}
+	f.creates++
+	f.matrixLinks = append(f.matrixLinks, mxid+":"+id.Acct())
+	return AuthResult{Sub: "person-sub", Identity: id, Localpart: "existing",
+		SessionGen: f.generation()}, nil
 }
 
 func (f *fakeAuth) SessionValid(_ context.Context, sub string, gen int64) (bool, error) {

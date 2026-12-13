@@ -5,6 +5,8 @@
 //	fedimtx-bridge secretgen -out sub.key              # 32-byte symmetric key
 //	fedimtx-bridge check -config config.toml           # load and validate only
 //	fedimtx-bridge whois @user@host                    # sub + associate line
+//	fedimtx-bridge associate @user@host @mxid:server   # pre-assign before first login
+//	fedimtx-bridge unassociate @mxid:server            # delete OAuth associations
 //	fedimtx-bridge held list | held approve <host>     # held hosts (spec 6)
 //	fedimtx-bridge set-matrix-user @user@host @mxid:server
 //	fedimtx-bridge unlock @user@host                   # undo a bridge lock
@@ -56,6 +58,10 @@ func main() {
 		err = serve(os.Args[2:], true)
 	case "whois", "held", "set-matrix-user", "unlock", "revoke-sessions":
 		err = admin(os.Args[1], os.Args[2:])
+	case "associate":
+		err = associateCmd(os.Args[2:])
+	case "unassociate":
+		err = unassociateCmd(os.Args[2:])
 	case "keygen":
 		err = writeNew(os.Args[2:], "keygen", keys.Generate)
 	case "secretgen":
@@ -76,7 +82,7 @@ func main() {
 }
 
 func usage() {
-	fmt.Fprintln(os.Stderr, "usage: fedimtx-bridge serve|check|keygen|secretgen|whois|held|set-matrix-user|unlock|revoke-sessions [flags]")
+	fmt.Fprintln(os.Stderr, "usage: fedimtx-bridge serve|check|keygen|secretgen|whois|associate|unassociate|held|set-matrix-user|unlock|revoke-sessions [flags]")
 	os.Exit(2)
 }
 
@@ -100,7 +106,7 @@ func buildMatrix(cfg *config.Config) (*matrixadmin.Client, error) {
 	if strings.HasPrefix(cfg.Matrix.BaseURL, "http://") {
 		slog.Warn("matrix.base_url is http: the admin token travels unencrypted; only for a closed network")
 	}
-	return &matrixadmin.Client{BaseURL: cfg.Matrix.BaseURL, Token: token}, nil
+	return &matrixadmin.Client{BaseURL: cfg.Matrix.BaseURL, Token: token, AdminRoomID: cfg.Matrix.AdminRoomID}, nil
 }
 
 // protectList is who on_dead never touches: the admin token's own user
@@ -330,6 +336,12 @@ func serve(args []string, checkOnly bool) error {
 			svc.Matrix = matrixClient
 		}
 		p.Auth, p.Accounts = svc, svc
+		if cfg.MatrixSelfLink() && matrixClient != nil {
+			// Existing-Matrix-account self-link (spec 11): the
+			// choice appears at the register confirmation only
+			// when every piece it needs is configured.
+			p.MatrixLink = matrixClient
+		}
 	}
 	p.Canonical = (&resolve.Canonical{HTTP: hc, Prober: rs.Prober, Lookup: rs.LookupAccountHostUnderBudget}).Host
 	mux := http.NewServeMux()

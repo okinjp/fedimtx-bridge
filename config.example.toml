@@ -107,6 +107,9 @@ host_gone = "none"
 
 # on_dead と管理 CLI(whois の associate 文)が使う Matrix 側の情報。
 # lock / logout を選んだら base_url・server_name・admin_token_file が必須。
+# base_url・server_name・admin_token_file・admin_room_id がすべて
+# 揃うと、新規登録確認に「Matrix アカウントでログイン」が出て、
+# パスワードのみの既存アカウントへ自分で紐付けられる(仕様書11章)。
 [matrix]
 # ホームサーバーの client/admin API が答える場所。管理者トークンが
 # 通るので https を使う(http は閉じたネットワークのラボ用)。
@@ -122,6 +125,10 @@ host_gone = "none"
 # admin_token_file = "/etc/fedimtx-bridge/matrix-admin.token"
 # その管理者ユーザーの ID。ロック・ログアウトの対象にしない。
 # admin_user_id = "@admin:fediu.casa"
+# Tuwunel の管理部屋の部屋 ID。自己紐付けの associate コマンドを
+# ここへ送る。別名(#admins:...)ではなく部屋 ID(!id:server)で書く。
+# 管理者トークンの利用者はサーバー管理者で、この部屋に参加していること。
+# admin_room_id = "!roomid:fediu.casa"
 # ほかに絶対にロック・ログアウトしない Matrix ユーザー ID。
 # protect = ["@okin_p:fediu.casa"]
 

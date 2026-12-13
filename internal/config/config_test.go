@@ -248,3 +248,61 @@ func TestUpstreamBudgetConfig(t *testing.T) {
 		}
 	}
 }
+
+func TestMatrixAdminRoom(t *testing.T) {
+	full := `
+[server]
+issuer = "https://auth.example"
+mode = "sqlite"
+[keys]
+cookie_key_file = "c"
+code_key_file = "d"
+sub_key_file = "s"
+upstream_key_file = "u"
+[[keys.signing]]
+file = "k.pem"
+created = 2027-01-01T00:00:00Z
+[[clients]]
+id = "fedi-bridge"
+secret_file = "x"
+redirect_uris = ["https://fediu.casa/_tuwunel/sso/callback/fedi-bridge"]
+[database]
+path = "bridge.db"
+[matrix]
+base_url = "https://fediu.casa"
+server_name = "fediu.casa"
+admin_token_file = "t"
+admin_room_id = "!room:fediu.casa"
+`
+	c, err := load(t, full)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !c.MatrixSelfLink() {
+		t.Error("self-link not offered with every piece configured")
+	}
+	// An alias is not a room ID, and stateless cannot self-link.
+	if _, err := load(t, strings.Replace(full, "!room:fediu.casa", "#admins:fediu.casa", 1)); err == nil {
+		t.Error("admin room alias accepted")
+	}
+	stateless := strings.Replace(full, `mode = "sqlite"`, `mode = "stateless"`, 1)
+	if _, err := load(t, stateless); err == nil {
+		t.Error("admin_room_id accepted in stateless mode")
+	}
+	// Any missing piece turns the choice off.
+	for _, drop := range []string{"base_url", "server_name", "admin_token_file", "admin_room_id"} {
+		var lines []string
+		for _, l := range strings.Split(full, "\n") {
+			if !strings.HasPrefix(l, drop+" ") {
+				lines = append(lines, l)
+			}
+		}
+		c, err := load(t, strings.Join(lines, "\n"))
+		if err != nil {
+			t.Fatalf("without %s: %v", drop, err)
+		}
+		if c.MatrixSelfLink() {
+			t.Errorf("self-link offered without %s", drop)
+		}
+	}
+}

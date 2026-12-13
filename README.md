@@ -15,6 +15,8 @@ fedimtx-bridge secretgen -out sub.key      # cookie.key・code.key も同様
 fedimtx-bridge check -config config.toml
 fedimtx-bridge serve -config config.toml   # DB モードでは起動時にマイグレーションと生存確認が始まる
 fedimtx-bridge whois -config config.toml @user@host   # sub と associate 文(DB モード)
+fedimtx-bridge associate -config config.toml @user@host @existing:server  # 初回ログイン前の事前割り当て(-send で管理部屋へ)
+fedimtx-bridge unassociate -config config.toml @existing:server  # OAuth 紐付けの解除文(-send で管理部屋へ)
 fedimtx-bridge held -config config.toml list         # 保留ホストの一覧と承認(held approve <host>)
 fedimtx-bridge revoke-sessions -config config.toml @user@host  # ブリッジセッションを無効化
 ```
@@ -28,7 +30,7 @@ DB モードの移行注意(仕様書4章・12章):
 - DB モードでは下流ログインのたびに30日のブリッジセッション Cookie を発行し、アカウント管理(/account)に使う。アカウントの追加は本人の上流認証から60分以内、外す・退会は15分以内でなければ、連結済みアカウントでの再認証を求める(仕様書5章、`[session]` で変更可)。セッション Cookie の盗難が疑われるときは `revoke-sessions` でその人のセッションをすべて無効化できる。退会後に同じアカウントで再登録しても、退会前のセッションは復活しない
 - ブリッジ本体は平文 HTTP で待ち受けるので、TLS 終端プロキシの後ろに置き、プロキシ側で HSTS を付けること(仕様書12章)
 - 新規作成の関門(bot・作成日・件数・自動保留)は人の作成時の一回限りで、既に居る人へのアカウント追加にはかからない。代わりに、外したアカウントには既定7日の再登録冷却がかかる(新規登録と別の利用者への追加が止まる。同じ利用者へ戻す追加は免除、退会では冷却なし。`[gates] unlink_cooldown_days`、0 で無効。仕様書6章)
-- DB モードで新しい人を作るログインでは、作成直前に「既存のアカウントはありませんか？」と確認します。既存アカウントでログインし直すと、今回のアカウントを紐付けるかその場で確認します(仕様書5章)
+- DB モードで新しい人を作るログインでは、作成直前に「既存のアカウントはありませんか？」と確認します。既存アカウントでログインし直すと、今回のアカウントを紐付けるかその場で確認します。`[matrix]` の base_url・server_name・admin_token_file・admin_room_id が揃っていれば、パスワードのみの既存 Matrix アカウントへもその場のフォームで自分で紐付けられます(仕様書5章・11章)
 - 上流へ同時に出す量には天井がある(既定 全体32・ホストあたり8、`[upstream]` で変更可、ノードごとの値)。数えるのは実際に上流へ出す分(WebFinger・探査・アプリ登録のキャッシュミスと、callback の上流確認)だけで、キャッシュ済みサーバーへのログイン開始は上流0回で素通しになる。超過したらキューせず「混み合っています」と断る。WebFinger の acct→ホスト対応はメモリに既定5分だけ保持し、アプリ登録に失敗したホストは最大30分の backoff、探査記録の無効化はホストあたり15分に1回まで(仕様書6章)
 
 ## 進み具合

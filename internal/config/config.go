@@ -92,6 +92,14 @@ type Matrix struct {
 	// locked). The homeserver also refuses, this is the first line.
 	AdminUserID string   `toml:"admin_user_id"`
 	Protect     []string `toml:"protect"`
+	// AdminRoomID is the Tuwunel admin room (!roomid:server) the bridge
+	// sends associate commands to when a person links an existing
+	// Matrix account themselves (spec 11). The admin token's user must
+	// be a server admin joined to that room. With BaseURL, ServerName
+	// and AdminTokenFile it turns the Matrix-password choice on at the
+	// register confirmation; without any of them that choice is not
+	// shown and linking an existing account stays an admin task.
+	AdminRoomID string `toml:"admin_room_id"`
 }
 
 // Database says where DB-mode state lives (spec 2, 12).
@@ -451,6 +459,13 @@ func (c *Config) validateOnDead() []error {
 			errs = append(errs, fmt.Errorf("matrix.protect: %q is not a Matrix user ID (@localpart:server)", id))
 		}
 	}
+	m.AdminRoomID = strings.TrimSpace(m.AdminRoomID)
+	if m.AdminRoomID != "" && !ValidMatrixRoomID(m.AdminRoomID) {
+		errs = append(errs, fmt.Errorf("matrix.admin_room_id: %q is not a Matrix room ID (!id:server)", m.AdminRoomID))
+	}
+	if m.AdminRoomID != "" && c.Server.Mode == ModeStateless {
+		errs = append(errs, errors.New("matrix.admin_room_id: linking an existing Matrix account needs a DB mode (sqlite or postgres)"))
+	}
 	if c.OnDead.Any() {
 		if c.Server.Mode == ModeStateless {
 			errs = append(errs, errors.New("on_dead: lock/logout need a DB mode (sqlite or postgres); stateless cannot tell that someone died"))
@@ -485,6 +500,32 @@ func ValidMatrixUserID(id string) bool {
 		}
 	}
 	return !strings.ContainsAny(server, "/@")
+}
+
+// ValidMatrixRoomID checks the !id:server shape of a room ID. An alias
+// (#admins:server) is refused on purpose: sending to an alias needs a
+// resolve step whose answer could point elsewhere, and the admin room
+// is exactly where that must not happen.
+func ValidMatrixRoomID(id string) bool {
+	local, server, ok := strings.Cut(strings.TrimPrefix(id, "!"), ":")
+	if !ok || !strings.HasPrefix(id, "!") || local == "" || server == "" {
+		return false
+	}
+	if strings.ContainsAny(id, " \t/@") {
+		return false
+	}
+	return true
+}
+
+// MatrixSelfLink says whether the existing-Matrix-account choice can
+// be shown at the register confirmation (spec 11): the password proof
+// needs the homeserver API, the associate command needs the admin
+// token and room, and the account's server must be known to check the
+// proven ID belongs here. All four, or the choice is not offered.
+func (c *Config) MatrixSelfLink() bool {
+	m := c.Matrix
+	return c.Server.Mode != ModeStateless && m.BaseURL != "" &&
+		m.ServerName != "" && m.AdminTokenFile != "" && m.AdminRoomID != ""
 }
 
 func checkIssuer(s string) error {

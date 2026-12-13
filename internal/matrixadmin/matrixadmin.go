@@ -1,9 +1,10 @@
 // Package matrixadmin calls the downstream homeserver's admin HTTP API
 // with a server-admin user's access token (spec 9): locking and
 // unlocking an account (MSC3939, via the MSC4323 endpoints) and logging
-// out every device (Synapse-compatible admin API). No admin-room bot is
-// involved. Deactivation is deliberately not offered: it cannot be
-// undone.
+// out every device (Synapse-compatible admin API). It also verifies a
+// Matrix password for the existing-account link (spec 11) and sends
+// associate commands to the admin room, the one place Tuwunel accepts
+// them. Deactivation is deliberately not offered: it cannot be undone.
 package matrixadmin
 
 import (
@@ -24,7 +25,10 @@ import (
 type Client struct {
 	BaseURL string // no trailing slash
 	Token   string
-	HTTP    *http.Client // nil means a default with a 15s timeout
+	// AdminRoomID is the Tuwunel admin room associate commands are
+	// sent to (spec 11). Empty disables Associate/Unassociate.
+	AdminRoomID string
+	HTTP        *http.Client // nil means a default with a 15s timeout
 }
 
 // StatusError is a non-2xx answer. Code is the Matrix errcode when the

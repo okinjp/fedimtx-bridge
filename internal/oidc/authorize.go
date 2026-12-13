@@ -45,6 +45,11 @@ type flow struct {
 	// link it. It rides in this sealed cookie only until its own
 	// deadline (FlowTTL from the choice), never longer.
 	PendingLink *pendingLink `json:"pl,omitempty"`
+	// PendingMatrix, when set, is a proven upstream account plus a
+	// Matrix account whose password was just proven, held while the
+	// link question is answered (spec 11). The password itself is
+	// never kept; only the homeserver's user ID rides here.
+	PendingMatrix *pendingMatrix `json:"pm,omitempty"`
 }
 
 // pendingRegister is the proven account behind the register
@@ -83,6 +88,33 @@ type pendingLink struct {
 	// already given back and only the way downstream remains.
 	Failed bool `json:"failed,omitempty"`
 }
+
+// pendingMatrix is the proven pair behind the existing-Matrix-
+// account link question (spec 11). ID is a one-time nonce for the
+// answer, spent like the other confirmations; a refused link
+// reissues it so the person can retry or decline.
+type pendingMatrix struct {
+	ID        string            `json:"id"`
+	Method    string            `json:"m"`
+	Target    Target            `json:"t"`
+	Identity  identity.Identity `json:"i"`
+	Token     string            `json:"tok,omitempty"`
+	MatrixID  string            `json:"mx"`
+	ExpiresAt int64             `json:"exp"`
+}
+
+// matrixAttempt is one register confirmation's refused password
+// proofs, kept server-side until the flow would have expired.
+type matrixAttempt struct {
+	count   int
+	expires time.Time
+}
+
+// maxMatrixAttempts caps password proofs per register confirmation
+// (spec 11). Five leaves room for typos; beyond it the confirmation
+// must be restarted from a fresh upstream login, and the
+// homeserver's own login rate limit applies underneath either way.
+const maxMatrixAttempts = 5
 
 // code is the authorization code, a sealed self-contained token (CodeTTL).
 type code struct {
@@ -553,7 +585,7 @@ func (p *Provider) callback(w http.ResponseWriter, r *http.Request) {
 				http.Error(w, "internal error", http.StatusInternalServerError)
 				return
 			}
-			p.registerPage(w, f)
+			p.registerPage(w, f, "", "")
 			return
 		}
 		sub, claimID, localpart = res.Sub, res.Identity, res.Localpart
@@ -804,6 +836,13 @@ func (p *Provider) revokeHeldToken(r *http.Request, pl *pendingLink) {
 func (p *Provider) abandonPendingLink(r *http.Request) {
 	if f, ok := p.getFlow(r); ok {
 		p.revokePendingLink(r, f.PendingLink)
+		if pm := f.PendingMatrix; pm != nil && pm.Token != "" && p.consumePending(pm.ID) {
+			if up, ok := p.Upstreams[pm.Method]; ok {
+				if err := up.Revoke(r.Context(), pm.Target, pm.Token); err != nil {
+					slog.Warn("upstream revoke of held account failed", "host", pm.Target.Host, "err", err)
+				}
+			}
+		}
 	}
 }
 
@@ -811,13 +850,28 @@ func (p *Provider) pendingLinkExpired(pl *pendingLink) bool {
 	return pl != nil && p.now().UnixNano() > pl.ExpiresAt
 }
 
+// matrixLinkOffered says whether the existing-Matrix-account choice
+// can be shown (spec 11): the linker, a registrar and the server
+// name must all be there, or the choice would dead-end.
+func (p *Provider) matrixLinkOffered() bool {
+	if p.MatrixLink == nil || p.MatrixServerName == "" || p.Auth == nil {
+		return false
+	}
+	_, ok := p.Auth.(MatrixRegistrar)
+	return ok
+}
+
 // registerPage asks whether an existing account is being forgotten
-// before a new person is created (spec 5).
-func (p *Provider) registerPage(w http.ResponseWriter, f *flow) {
+// before a new person is created (spec 5). The choices stand in a
+// column: register, sign in with an already-linked Fediverse
+// account, and — when configured — sign in with the Matrix account
+// itself, its form shown in place (spec 11).
+func (p *Provider) registerPage(w http.ResponseWriter, f *flow, errMsg, matrixUser string) {
 	w.Header().Set("Content-Type", "text/html; charset=utf-8")
 	_ = registerTmpl.Execute(w, struct {
-		Acct, Dest, OperatorURL string
-	}{f.Pending.Identity.Acct(), hostOf(f.RedirectURI), p.OperatorURL})
+		Acct, Dest, Error, MatrixUser, OperatorURL string
+		MatrixForm                                 bool
+	}{f.Pending.Identity.Acct(), hostOf(f.RedirectURI), errMsg, matrixUser, p.OperatorURL, p.matrixLinkOffered()})
 }
 
 var registerTmpl = template.Must(template.New("register").Parse(`<!doctype html>
@@ -825,15 +879,28 @@ var registerTmpl = template.Must(template.New("register").Parse(`<!doctype html>
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>既存のアカウントはありませんか？</title>
 <style>body{max-width:28rem}
-button{margin-top:.8rem;padding:.6rem 1.2rem;font-size:1rem}` + pageCSS + `</style></head><body>
+input{width:100%;box-sizing:border-box;padding:.6rem;font-size:1rem;margin-top:.3rem}
+button{display:block;margin-top:.8rem;padding:.6rem 1.2rem;font-size:1rem}
+.choice{margin-top:1.6rem}` + pageCSS + `</style></head><body>
 <h1>既存のアカウントはありませんか？</h1>
 {{if .Dest}}<p>戻り先: {{.Dest}}</p>{{end}}
+{{if .Error}}<p class="err">{{.Error}}</p>{{end}}
 <p>{{.Acct}} はまだ紐づいていません。このまま進むと新しい Matrix アカウントが作られます。</p>
-<p><small>既に Matrix アカウントがある場合は、そちらでログインすると、{{.Acct}} を紐付けるか確認します。</small></p>
 <form method="post" action="/register">
-<button type="submit" name="action" value="existing">既存のアカウントでログインする</button>
 <button type="submit" name="action" value="register">新規登録する</button>
 </form>
+<form method="post" action="/register" class="choice">
+<button type="submit" name="action" value="existing">既存のアカウントでログインする</button>
+<p><small>Fediverse アカウントが紐付いた Matrix アカウントがある場合。</small></p>
+</form>
+{{if .MatrixForm}}<form method="post" action="/register" class="choice">
+<p>Matrix アカウントでログイン</p>
+<label for="matrix-user">Matrix ID</label>
+<input id="matrix-user" name="matrix_user" value="{{.MatrixUser}}" autocomplete="username" required>
+<label for="matrix-password">パスワード</label>
+<input id="matrix-password" name="matrix_password" type="password" autocomplete="current-password" required>
+<button type="submit" name="action" value="matrix">ログインして紐付けを確認する</button>
+</form>{{end}}
 ` + footerTmpl + `
 </body></html>`))
 
@@ -870,6 +937,13 @@ func (p *Provider) register(w http.ResponseWriter, r *http.Request) {
 	f, ok := p.getFlow(r)
 	if !ok || f.Pending == nil || f.Target == nil || p.Auth == nil {
 		p.page(w, http.StatusBadRequest, pageData{Error: "ログインの有効期限が切れました。ログインし直してください。"})
+		return
+	}
+	if r.PostFormValue("action") == "matrix" {
+		// The Matrix password proof (spec 11) may be retried within
+		// its attempt cap, so it runs before the nonce is spent; a
+		// success spends it and moves to the link question.
+		p.registerMatrix(w, r, f)
 		return
 	}
 	if !p.consumePending(f.Pending.ID) {
@@ -921,6 +995,197 @@ func (p *Provider) register(w http.ResponseWriter, r *http.Request) {
 			p.setSession(w, res.Sub, res.SessionGen)
 		}
 		slog.Info("login", "acct", id.Acct(), "client", f.ClientID, "registered", true)
+		p.issueCode(w, r, f, res.Sub, res.Identity, res.Localpart, false)
+	default:
+		p.page(w, http.StatusBadRequest, pageData{Error: "ログインし直してください。"})
+	}
+}
+
+// matrixAttemptAllowed counts one password proof against the
+// confirmation's cap and says whether it may proceed (spec 11). The
+// count is server-side, keyed by the confirmation nonce, so
+// replaying the flow cookie cannot reset it.
+func (p *Provider) matrixAttemptAllowed(id string) bool {
+	p.consumedMu.Lock()
+	defer p.consumedMu.Unlock()
+	if p.matrixAttempts == nil {
+		p.matrixAttempts = map[string]matrixAttempt{}
+	}
+	now := p.now()
+	for k, a := range p.matrixAttempts {
+		if now.After(a.expires) {
+			delete(p.matrixAttempts, k)
+		}
+	}
+	a := p.matrixAttempts[id]
+	if a.count >= maxMatrixAttempts {
+		return false
+	}
+	a.count++
+	a.expires = now.Add(FlowTTL)
+	p.matrixAttempts[id] = a
+	return true
+}
+
+// registerMatrix proves the Matrix password typed at the register
+// confirmation (spec 11) and moves to the link question. The
+// password is passed to the homeserver's login API and nowhere
+// else: not stored, not logged, and the device that proof creates
+// is logged out by the linker. A refusal shows one message whether
+// the account exists or not.
+func (p *Provider) registerMatrix(w http.ResponseWriter, r *http.Request, f *flow) {
+	if !p.matrixLinkOffered() {
+		p.page(w, http.StatusBadRequest, pageData{Error: "ログインし直してください。"})
+		return
+	}
+	r.Body = http.MaxBytesReader(w, r.Body, 8192)
+	user := strings.TrimSpace(r.PostFormValue("matrix_user"))
+	password := r.PostFormValue("matrix_password")
+	if user == "" || password == "" {
+		p.registerPage(w, f, "Matrix ID とパスワードを入力してください。", user)
+		return
+	}
+	if !p.matrixAttemptAllowed(f.Pending.ID) {
+		p.registerPage(w, f, "試行回数の上限に達しました。ログインし直してください。", user)
+		return
+	}
+	matrixID, err := p.MatrixLink.VerifyPassword(r.Context(), user, password)
+	if err != nil {
+		// The error may carry the homeserver's wording; the page
+		// gets the generic message and the log gets no password.
+		slog.Info("matrix password proof refused", "err", err)
+		p.registerPage(w, f, "Matrix ID かパスワードが違います。", user)
+		return
+	}
+	if !strings.HasSuffix(matrixID, ":"+p.MatrixServerName) {
+		p.registerPage(w, f, "Matrix ID かパスワードが違います。", user)
+		return
+	}
+	if !p.consumePending(f.Pending.ID) {
+		p.clearFlow(w)
+		p.page(w, http.StatusBadRequest, pageData{Error: "この確認は既に済んでいます。ログインし直してください。"})
+		return
+	}
+	nonce := make([]byte, 16)
+	if _, err := rand.Read(nonce); err != nil {
+		http.Error(w, "internal error", http.StatusInternalServerError)
+		return
+	}
+	pending := f.Pending
+	f.PendingMatrix = &pendingMatrix{
+		ID: hex.EncodeToString(nonce), Method: pending.Method,
+		Target: *f.Target, Identity: pending.Identity, Token: pending.Token,
+		MatrixID: matrixID, ExpiresAt: p.now().Add(FlowTTL).UnixNano(),
+	}
+	f.Pending, f.Target, f.Up = nil, nil, nil
+	if err := p.setFlow(w, f); err != nil {
+		http.Error(w, "internal error", http.StatusInternalServerError)
+		return
+	}
+	p.pendingMatrixPage(w, f, "")
+}
+
+// pendingMatrixPage asks whether to link the proven upstream
+// account to the proven Matrix account (spec 11), in the same shape
+// as the pending-link question. Linking is never silent.
+func (p *Provider) pendingMatrixPage(w http.ResponseWriter, f *flow, errMsg string) {
+	w.Header().Set("Content-Type", "text/html; charset=utf-8")
+	_ = pendingMatrixTmpl.Execute(w, struct {
+		Acct, MatrixID, Dest, Error, OperatorURL string
+	}{f.PendingMatrix.Identity.Acct(), f.PendingMatrix.MatrixID, hostOf(f.RedirectURI), errMsg, p.OperatorURL})
+}
+
+var pendingMatrixTmpl = template.Must(template.New("pendingmatrix").Parse(`<!doctype html>
+<html lang="ja"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>アカウントを紐付けますか？</title>
+<style>body{max-width:28rem}
+button{display:block;margin-top:.8rem;padding:.6rem 1.2rem;font-size:1rem}` + pageCSS + `</style></head><body>
+<h1>アカウントを紐付けますか？</h1>
+{{if .Dest}}<p>戻り先: {{.Dest}}</p>{{end}}
+{{if .Error}}<p class="err">{{.Error}}</p>{{end}}
+<p>{{.Acct}} を {{.MatrixID}} に紐付けますか？</p>
+<form method="post" action="/pending-matrix">
+<button type="submit" name="action" value="link">紐付ける</button>
+<button type="submit" name="action" value="skip">紐付けない</button>
+</form>
+` + footerTmpl + `
+</body></html>`))
+
+// pendingMatrix answers the existing-Matrix-account link question.
+// Confirming registers the downstream pre-approval and creates the
+// person, then returns the code the homeserver matches against that
+// approval, so the login lands on the existing account. Declining
+// gives the held token back and returns an error downstream:
+// nothing is registered and no new Matrix account appears. A
+// refused link keeps the question, under a fresh nonce, so the
+// person can retry or decline.
+func (p *Provider) pendingMatrix(w http.ResponseWriter, r *http.Request) {
+	if o := r.Header.Get("Origin"); o != "" && o != originOf(p.Issuer) {
+		http.Error(w, "cross-origin request", http.StatusForbidden)
+		return
+	}
+	f, ok := p.getFlow(r)
+	if !ok || f.PendingMatrix == nil || !p.matrixLinkOffered() {
+		p.page(w, http.StatusBadRequest, pageData{Error: "ログインの有効期限が切れました。ログインし直してください。"})
+		return
+	}
+	pm := f.PendingMatrix
+	if !p.consumePending(pm.ID) {
+		p.clearFlow(w)
+		p.page(w, http.StatusBadRequest, pageData{Error: "この確認は既に済んでいます。ログインし直してください。"})
+		return
+	}
+	revoke := func() {
+		if pm.Token == "" {
+			return
+		}
+		if up, ok := p.Upstreams[pm.Method]; ok {
+			if err := up.Revoke(r.Context(), pm.Target, pm.Token); err != nil {
+				slog.Warn("upstream revoke of held account failed", "host", pm.Target.Host, "err", err)
+			}
+		}
+	}
+	if p.now().UnixNano() > pm.ExpiresAt {
+		revoke()
+		p.clearFlow(w)
+		p.page(w, http.StatusBadRequest, pageData{Error: "ログインの有効期限が切れました。ログインし直してください。"})
+		return
+	}
+	switch r.PostFormValue("action") {
+	case "skip":
+		revoke()
+		p.clearFlow(w)
+		redirectError(w, r, f, "access_denied", "")
+	case "link":
+		reg := p.Auth.(MatrixRegistrar)
+		id := pm.Identity
+		id.Token = pm.Token
+		res, err := reg.RegisterMatrix(r.Context(), pm.Target, pm.Method, id, pm.MatrixID,
+			func(sub string) error {
+				return p.MatrixLink.Associate(r.Context(), f.ClientID, pm.MatrixID, sub)
+			})
+		if err != nil {
+			slog.Info("matrix link refused", "acct", id.Acct(), "user", pm.MatrixID, "err", err)
+			nonce := make([]byte, 16)
+			if _, rerr := rand.Read(nonce); rerr != nil {
+				http.Error(w, "internal error", http.StatusInternalServerError)
+				return
+			}
+			pm.ID = hex.EncodeToString(nonce)
+			pm.ExpiresAt = p.now().Add(FlowTTL).UnixNano()
+			if serr := p.setFlow(w, f); serr != nil {
+				http.Error(w, "internal error", http.StatusInternalServerError)
+				return
+			}
+			p.pendingMatrixPage(w, f, userMessage(err, "紐付けできませんでした。少し時間をおいて、もう一度お試しください。"))
+			return
+		}
+		p.clearFlow(w)
+		if p.Session {
+			p.setSession(w, res.Sub, res.SessionGen)
+		}
+		slog.Info("matrix link", "acct", id.Acct(), "user", pm.MatrixID)
 		p.issueCode(w, r, f, res.Sub, res.Identity, res.Localpart, false)
 	default:
 		p.page(w, http.StatusBadRequest, pageData{Error: "ログインし直してください。"})

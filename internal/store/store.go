@@ -427,6 +427,10 @@ var (
 	// ErrAcctConflict: the acct is known with a different internal ID
 	// (spec 4: treat as a different person, tell the admin).
 	ErrAcctConflict = errors.New("store: acct known with a different internal id")
+	// ErrMatrixTaken: the Matrix account is already another person's,
+	// by recorded matrix_user_id or by localpart (spec 11). Linking an
+	// existing Matrix account never suffixes or overwrites.
+	ErrMatrixTaken = errors.New("store: matrix account belongs to another person")
 	// ErrLastAccount: the last account cannot be unlinked (spec 5).
 	ErrLastAccount = errors.New("store: last account cannot be unlinked")
 	// ErrNotFound: no such person or account.
@@ -555,6 +559,21 @@ func (s *Store) SetMatrixUserID(ctx context.Context, sub, userID string) error {
 		return ErrNotFound
 	}
 	return nil
+}
+
+// PersonByMatrixIdentity finds the person a Matrix account already
+// belongs to, by recorded matrix_user_id or by localpart (the form a
+// bridge-created account takes), or nil when nobody holds it. It is
+// the conflict check before linking an existing Matrix account
+// (spec 11): either match means the account is spoken for.
+func (s *Store) PersonByMatrixIdentity(ctx context.Context, userID, localpart string) (*Person, error) {
+	row := s.db.QueryRowContext(ctx, s.q(`SELECT `+personCols+` FROM persons
+		WHERE matrix_user_id = ? OR lower(localpart) = lower(?)`), userID, localpart)
+	p, err := scanPerson(row)
+	if err == sql.ErrNoRows {
+		return nil, nil
+	}
+	return p, err
 }
 
 // SetMatrixLocked records the bridge's own lock or unlock (spec 9).
@@ -695,20 +714,38 @@ func (s *Store) createPersonOnce(ctx context.Context, p Person, a Account) (loca
 		return "", false, err
 	}
 	localpart = p.Localpart
-	for n := 2; ; n++ {
+	if p.MatrixUserID != "" {
+		// Linking an existing Matrix account (spec 11): the localpart
+		// is that account's own and must be stored exactly, never
+		// suffixed into a different account, and the Matrix account
+		// must not already be another person's. Either clash refuses
+		// the creation whole; nothing is overwritten.
 		var taken int
 		err := tx.QueryRowContext(ctx, s.q(`SELECT COUNT(*) FROM persons
-			WHERE lower(localpart) = lower(?)`), localpart).Scan(&taken)
+			WHERE matrix_user_id = ? OR lower(localpart) = lower(?)`),
+			p.MatrixUserID, localpart).Scan(&taken)
 		if err != nil {
 			return "", false, err
 		}
-		if taken == 0 {
-			break
+		if taken > 0 {
+			return "", false, ErrMatrixTaken
 		}
-		localpart = fmt.Sprintf("%s-%d", p.Localpart, n)
+	} else {
+		for n := 2; ; n++ {
+			var taken int
+			err := tx.QueryRowContext(ctx, s.q(`SELECT COUNT(*) FROM persons
+				WHERE lower(localpart) = lower(?)`), localpart).Scan(&taken)
+			if err != nil {
+				return "", false, err
+			}
+			if taken == 0 {
+				break
+			}
+			localpart = fmt.Sprintf("%s-%d", p.Localpart, n)
+		}
 	}
-	if _, err := tx.ExecContext(ctx, s.q(`INSERT INTO persons (sub, created_at, state, localpart, primary_host, primary_id, session_gen)
-		VALUES (?, ?, 'active', ?, ?, ?, ?)`), p.Sub, unix(s.now()), localpart, a.Host, a.ID, gen); err != nil {
+	if _, err := tx.ExecContext(ctx, s.q(`INSERT INTO persons (sub, created_at, state, localpart, primary_host, primary_id, session_gen, matrix_user_id)
+		VALUES (?, ?, 'active', ?, ?, ?, ?, ?)`), p.Sub, unix(s.now()), localpart, a.Host, a.ID, gen, p.MatrixUserID); err != nil {
 		// Retry only when the candidate really was taken under us;
 		// any other failure (a sub clash, say) is the caller's error.
 		tx.Rollback()

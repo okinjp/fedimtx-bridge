@@ -145,6 +145,27 @@ type Authenticator interface {
 	Reauth(ctx context.Context, sub string, t Target, method string, id identity.Identity) (int64, error)
 }
 
+// MatrixRegistrar is the optional Authenticator extension for
+// linking a proven upstream account to an existing Matrix account
+// (spec 11). associate registers the downstream pre-approval for the
+// new person's sub; it is called before the person is created, so a
+// failure records nothing and the attempt can be retried.
+type MatrixRegistrar interface {
+	RegisterMatrix(ctx context.Context, t Target, method string, id identity.Identity, matrixUserID string, associate func(sub string) error) (AuthResult, error)
+}
+
+// MatrixLinker proves control of an existing Matrix account and
+// registers the downstream association (spec 11). VerifyPassword
+// returns the homeserver's user ID; a refused proof is an error the
+// caller shows as one generic message, never distinguishing unknown
+// account from wrong password. Associate sends the pre-approval to
+// the homeserver; sending is a request, and the downstream login
+// itself is what proves it took.
+type MatrixLinker interface {
+	VerifyPassword(ctx context.Context, user, password string) (string, error)
+	Associate(ctx context.Context, providerID, userID, sub string) error
+}
+
 // AccountInfo is one linked account as the account page shows it.
 type AccountInfo struct {
 	Host     string
@@ -202,6 +223,13 @@ type Provider struct {
 	Auth     Authenticator
 	Accounts AccountManager
 	Session  bool
+	// MatrixLink, when set (and Auth implements MatrixRegistrar and
+	// MatrixServerName is known), offers the existing-Matrix-account
+	// choice at the register confirmation (spec 11): prove the
+	// Matrix password here, confirm the link, and the downstream
+	// login lands on that account instead of creating a new one.
+	// Nil keeps the two choices there were.
+	MatrixLink MatrixLinker
 	// LinkFresh and DestructiveFresh are the step-up windows (spec 5):
 	// how fresh the person's own last upstream authentication must be
 	// to start linking another account, or to unlink / withdraw.
@@ -225,6 +253,12 @@ type Provider struct {
 	// person, not a second person.
 	consumedMu sync.Mutex
 	consumed   map[string]time.Time
+	// matrixAttempts counts refused Matrix password proofs per
+	// register-confirmation nonce (spec 11), server-side so replaying
+	// the flow cookie cannot reset it. In memory like consumed: on
+	// several nodes the cap is per node, and the homeserver's own
+	// login rate limit still applies underneath.
+	matrixAttempts map[string]matrixAttempt
 	// Insecure drops the Secure flag and __Host- prefix on the cookie. Tests only.
 	Insecure bool
 }
@@ -244,6 +278,7 @@ func (p *Provider) Register(mux *http.ServeMux) {
 	mux.Handle("GET /callback/{method}", secure(http.HandlerFunc(p.callback)))
 	mux.Handle("POST /register", secure(http.HandlerFunc(p.register)))
 	mux.Handle("POST /pending-link", secure(http.HandlerFunc(p.pendingLink)))
+	mux.Handle("POST /pending-matrix", secure(http.HandlerFunc(p.pendingMatrix)))
 	mux.HandleFunc("POST /token", p.token)
 	mux.HandleFunc("GET /userinfo", p.userinfo)
 	mux.HandleFunc("POST /userinfo", p.userinfo)
