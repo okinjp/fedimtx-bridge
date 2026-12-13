@@ -4,6 +4,7 @@ import (
 	"crypto/sha256"
 	"encoding/base64"
 	"errors"
+	"log/slog"
 	"net/http"
 	"strings"
 	"time"
@@ -36,7 +37,12 @@ type idClaims struct {
 	Nonce    string `json:"nonce,omitempty"`
 }
 
+// tokenError answers a refused exchange and logs it: without this
+// line a /token that was reached and refused is indistinguishable
+// in the journal from one that never arrived. Only the OAuth error
+// code is logged, never the code, secret, or verifier.
 func tokenError(w http.ResponseWriter, status int, e, desc string) {
+	slog.Info("token exchange refused", "error", e, "status", status)
 	if status == http.StatusUnauthorized {
 		w.Header().Set("WWW-Authenticate", `Basic realm="token"`)
 	}
@@ -120,6 +126,7 @@ func (p *Provider) token(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	w.Header().Set("Cache-Control", "no-store")
+	slog.Info("token exchange", "client", cl.ID)
 	w.Header().Set("Pragma", "no-cache")
 	writeJSON(w, http.StatusOK, tokenResponse{
 		AccessToken: at, TokenType: "Bearer", ExpiresIn: int(AccessTokenTTL.Seconds()),
