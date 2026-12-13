@@ -157,7 +157,13 @@ func (p *Provider) startUpstream(w http.ResponseWriter, r *http.Request, sub, in
 // reached under another hostname is diagnosable from the error page
 // alone, instead of a bare "cross-origin request".
 func sameOrigin(w http.ResponseWriter, r *http.Request, issuer string) bool {
-	if o := r.Header.Get("Origin"); o != "" && o != originOf(issuer) {
+	// An opaque origin serialises as "null" (sandboxed contexts,
+	// some browsers under a no-referrer policy). It carries no
+	// origin to check, so it is treated like an absent header:
+	// the flow and session cookies are SameSite=Lax, so a
+	// cross-site POST arrives without them and fails on the
+	// missing flow or session instead.
+	if o := r.Header.Get("Origin"); o != "" && o != "null" && o != originOf(issuer) {
 		slog.Warn("cross-origin POST refused", "origin", o, "issuer_origin", originOf(issuer), "path", r.URL.Path)
 		http.Error(w, "cross-origin request: Origin "+o+" does not match issuer "+originOf(issuer), http.StatusForbidden)
 		return false

@@ -362,6 +362,16 @@ func TestCrossOriginLoginRefused(t *testing.T) {
 	if !strings.Contains(string(b), "https://evil.example") {
 		t.Errorf("cross-origin body does not name the Origin: %s", b)
 	}
+	// An opaque origin ("null", sent by some browsers under a
+	// no-referrer policy) is not a refusal: it reaches the form
+	// handling, where the missing handle is answered with the form.
+	req, _ = http.NewRequest("POST", e.srv.URL+"/authorize", strings.NewReader("handle="))
+	req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+	req.Header.Set("Origin", "null")
+	resp, _ = e.c.Do(req)
+	if resp.StatusCode == http.StatusForbidden {
+		t.Errorf("Origin null refused as cross-origin")
+	}
 }
 
 func TestUserinfoRejects(t *testing.T) {
