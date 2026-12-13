@@ -33,8 +33,11 @@ type fakeAuth struct {
 	creates   int
 	// matrixLinks records RegisterMatrix calls as mxid:acct;
 	// matrixLinkErr refuses them before any associate runs.
-	matrixLinks   []string
-	matrixLinkErr error
+	// matrixExisting makes RegisterMatrix take the already-linked
+	// shape (spec 11): no associate, no new person.
+	matrixLinks    []string
+	matrixLinkErr  error
+	matrixExisting bool
 }
 
 func (f *fakeAuth) generation() int64 {
@@ -74,16 +77,19 @@ func (f *fakeAuth) Reauth(_ context.Context, sub string, _ Target, _ string, id 
 	return f.generation(), nil
 }
 
-// RegisterMatrix mirrors the real order: associate first, and only
-// a successful associate creates (creates counts it).
+// RegisterMatrix mirrors the real shapes: for a password-only
+// account, associate first, and only a successful associate creates
+// (creates counts it); for an already-linked account, neither.
 func (f *fakeAuth) RegisterMatrix(_ context.Context, _ Target, _ string, id identity.Identity, mxid string, associate func(sub string) error) (AuthResult, error) {
 	if f.matrixLinkErr != nil {
 		return AuthResult{}, f.matrixLinkErr
 	}
-	if err := associate("person-sub"); err != nil {
-		return AuthResult{}, err
+	if !f.matrixExisting {
+		if err := associate("person-sub"); err != nil {
+			return AuthResult{}, err
+		}
+		f.creates++
 	}
-	f.creates++
 	f.matrixLinks = append(f.matrixLinks, mxid+":"+id.Acct())
 	return AuthResult{Sub: "person-sub", Identity: id, Localpart: "existing",
 		SessionGen: f.generation()}, nil

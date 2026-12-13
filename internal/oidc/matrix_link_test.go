@@ -118,6 +118,49 @@ func TestMatrixLinkConfirmAssociatesAndReturnsCode(t *testing.T) {
 	}
 }
 
+// The already-linked shape (spec 11): the Matrix account already
+// belongs to a person, so confirming adds the account to that
+// person — no associate is sent, no person is created, and the code
+// and bridge session still come back for the existing person.
+func TestMatrixLinkAlreadyLinkedAddsWithoutAssociate(t *testing.T) {
+	e, fa, ml := matrixEnv(t)
+	fa.matrixExisting = true
+	fa.accts = []AccountInfo{{Host: "mi.example", ID: "9x", Acct: "okin@mi.example", Primary: true}}
+	toMatrixPrompt(t, e, fa, ml)
+	resp, err := e.c.PostForm(e.srv.URL+"/pending-matrix", url.Values{"action": {"link"}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusSeeOther {
+		b, _ := io.ReadAll(resp.Body)
+		t.Fatalf("link: %d %s", resp.StatusCode, b)
+	}
+	loc, _ := url.Parse(resp.Header.Get("Location"))
+	if loc.Query().Get("code") == "" {
+		t.Fatalf("link did not return a code: %s", loc)
+	}
+	if len(ml.associated) != 0 {
+		t.Errorf("associate sent for an already-linked account: %v", ml.associated)
+	}
+	if fa.creates != 0 || len(fa.matrixLinks) != 1 {
+		t.Errorf("creates=%d matrixLinks=%v, want no creation and one link", fa.creates, fa.matrixLinks)
+	}
+	if len(e.up.revoked) != 0 {
+		t.Errorf("held token revoked instead of stored: %v", e.up.revoked)
+	}
+	// The bridge session belongs to the existing person.
+	resp2, err := e.c.Get(e.srv.URL + "/account")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer resp2.Body.Close()
+	if resp2.StatusCode != http.StatusOK {
+		b, _ := io.ReadAll(resp2.Body)
+		t.Fatalf("account page with the new session: %d %s", resp2.StatusCode, b)
+	}
+}
+
 func TestMatrixLinkDeclineRegistersNothing(t *testing.T) {
 	e, fa, ml := matrixEnv(t)
 	toMatrixPrompt(t, e, fa, ml)
