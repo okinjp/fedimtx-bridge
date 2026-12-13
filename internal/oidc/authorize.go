@@ -1122,10 +1122,11 @@ button{display:block;margin-top:.8rem;padding:.6rem 1.2rem;font-size:1rem}` + pa
 </body></html>`))
 
 // pendingMatrix answers the existing-Matrix-account link question.
-// Confirming registers the downstream pre-approval and creates the
-// person, then returns the code the homeserver matches against that
-// approval, so the login lands on the existing account. Declining
-// gives the held token back and returns an error downstream:
+// Confirming adds the account to the person the Matrix account
+// already belongs to, or — for a password-only account — registers
+// the downstream pre-approval and creates the person; either way
+// the returned code lands the login on the existing account.
+// Declining gives the held token back and returns an error downstream:
 // nothing is registered and no new Matrix account appears. A
 // refused link keeps the question, under a fresh nonce, so the
 // person can retry or decline.

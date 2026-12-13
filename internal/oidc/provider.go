@@ -147,9 +147,12 @@ type Authenticator interface {
 
 // MatrixRegistrar is the optional Authenticator extension for
 // linking a proven upstream account to an existing Matrix account
-// (spec 11). associate registers the downstream pre-approval for the
-// new person's sub; it is called before the person is created, so a
-// failure records nothing and the attempt can be retried.
+// (spec 11): adding it to the person that account already belongs
+// to, or creating that person for a password-only account.
+// associate registers the downstream pre-approval for a new
+// person's sub; it is called only in the second shape, before the
+// person is created, so a failure records nothing and the attempt
+// can be retried.
 type MatrixRegistrar interface {
 	RegisterMatrix(ctx context.Context, t Target, method string, id identity.Identity, matrixUserID string, associate func(sub string) error) (AuthResult, error)
 }
