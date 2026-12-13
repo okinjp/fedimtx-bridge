@@ -106,3 +106,29 @@ func TestAssociateWithoutRoomRefused(t *testing.T) {
 		t.Errorf("requests sent: %v", *got)
 	}
 }
+
+// "@localpart" is neither a full ID nor a bare localpart, so the stray
+// @ is dropped before the login request; a full ID passes through.
+func TestVerifyPasswordNormalisesAtLocalpart(t *testing.T) {
+	for _, tc := range []struct{ typed, want string }{
+		{"@existing", "existing"},
+		{" existing ", "existing"},
+		{"@existing:fediu.casa", "@existing:fediu.casa"},
+	} {
+		c, got := server(t, func(w http.ResponseWriter, r *http.Request, s *seen) {
+			if r.URL.Path == "/_matrix/client/v3/login" {
+				json.NewEncoder(w).Encode(map[string]string{
+					"user_id": "@existing:fediu.casa", "access_token": "proof-token", "device_id": "DEV1"})
+				return
+			}
+			json.NewEncoder(w).Encode(map[string]any{})
+		})
+		if _, err := c.VerifyPassword(ctx, tc.typed, "hunter2"); err != nil {
+			t.Fatalf("%q: %v", tc.typed, err)
+		}
+		ident, _ := (*got)[0].body["identifier"].(map[string]any)
+		if ident["user"] != tc.want {
+			t.Errorf("typed %q: identifier user %v, want %q", tc.typed, ident["user"], tc.want)
+		}
+	}
+}

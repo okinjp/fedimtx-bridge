@@ -23,8 +23,13 @@ var ErrBadCredentials = errors.New("matrix: login refused")
 // again (spec 11). The password and the token it yields are used for
 // this one check and never stored or logged; the returned user ID is
 // the homeserver's own answer, not the typed form. user may be a full
-// ID (@localpart:server) or a bare localpart.
+// ID (@localpart:server), a bare localpart, or @localpart (the stray
+// @ is dropped: m.id.user accepts only the first two forms).
 func (c *Client) VerifyPassword(ctx context.Context, user, password string) (string, error) {
+	user = strings.TrimSpace(user)
+	if strings.HasPrefix(user, "@") && !strings.Contains(user, ":") {
+		user = strings.TrimPrefix(user, "@")
+	}
 	body := map[string]any{
 		"type":       "m.login.password",
 		"identifier": map[string]string{"type": "m.id.user", "user": user},
