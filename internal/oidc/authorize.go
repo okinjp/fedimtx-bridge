@@ -39,6 +39,12 @@ type flow struct {
 	// here only for that prompt's lifetime (FlowTTL) so confirming
 	// does not send the person upstream again; declining revokes it.
 	Pending *pendingRegister `json:"pr,omitempty"`
+	// PendingLink, when set, is a proven upstream account held while
+	// the person signs in with an existing account instead of
+	// registering (spec 5), and then while they answer whether to
+	// link it. It rides in this sealed cookie only until its own
+	// deadline (FlowTTL from the choice), never longer.
+	PendingLink *pendingLink `json:"pl,omitempty"`
 }
 
 // pendingRegister is the proven account behind the register
@@ -50,6 +56,32 @@ type pendingRegister struct {
 	Method   string            `json:"m"`
 	Identity identity.Identity `json:"i"`
 	Token    string            `json:"tok,omitempty"`
+}
+
+// pendingLink is the proven new account carried across the detour
+// through an existing-account login (spec 5). ID is a one-time nonce
+// for the final answer. Sub, Claim and Localpart are filled in once
+// the existing login succeeds: they are what the downstream code is
+// issued for after the link question is answered either way.
+// ExpiresAt is an absolute deadline (Unix nanoseconds); resealing
+// the flow cookie for the next step does not extend it. If it passes
+// with the browser gone, the token cannot be revoked — there is no
+// server-side record to act on — so the hold is kept to FlowTTL and
+// the token's scope is the login scope only (spec 5).
+type pendingLink struct {
+	ID         string            `json:"id"`
+	Method     string            `json:"m"`
+	Target     Target            `json:"t"`
+	Identity   identity.Identity `json:"i"`
+	Token      string            `json:"tok,omitempty"`
+	ExpiresAt  int64             `json:"exp"`
+	Sub        string            `json:"sub,omitempty"`
+	SessionGen int64             `json:"gen,omitempty"`
+	Claim      identity.Identity `json:"claim,omitzero"`
+	Localpart  string            `json:"lp,omitempty"`
+	// Failed marks a link attempt that was refused: the token is
+	// already given back and only the way downstream remains.
+	Failed bool `json:"failed,omitempty"`
 }
 
 // code is the authorization code, a sealed self-contained token (CodeTTL).
@@ -175,6 +207,9 @@ func (p *Provider) authorize(w http.ResponseWriter, r *http.Request) {
 		fail("login_required", "")
 		return
 	}
+	// A fresh authorize replaces the flow cookie; a held account
+	// from an abandoned detour is given back, not carried over.
+	p.abandonPendingLink(r)
 	if err := p.setFlow(w, f); err != nil {
 		http.Error(w, "internal error", http.StatusInternalServerError)
 		return
@@ -368,6 +403,12 @@ func (p *Provider) callback(w http.ResponseWriter, r *http.Request) {
 	}
 	defer release()
 	p.clearFlow(w) // single use, whatever happens next
+	if p.pendingLinkExpired(f.PendingLink) {
+		// The hold ran out while signing in with the existing
+		// account: give the token back and log in without it.
+		p.revokePendingLink(r, f.PendingLink)
+		f.PendingLink = nil
+	}
 	id, err := p.Upstreams[method].Finish(r.Context(), r, *f.Target, p.callbackURL(method), f.Up)
 	// Give the upstream token back first, whatever Finish said (spec 3).
 	revokeFailed := false
@@ -379,6 +420,7 @@ func (p *Provider) callback(w http.ResponseWriter, r *http.Request) {
 		id.Token = ""
 	}
 	if errors.Is(err, ErrDenied) {
+		p.revokePendingLink(r, f.PendingLink)
 		if f.LinkSub != "" || f.ReauthSub != "" {
 			// Account management flows have no downstream client to
 			// redirect an error to.
@@ -389,6 +431,7 @@ func (p *Provider) callback(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if err != nil {
+		p.revokePendingLink(r, f.PendingLink)
 		slog.Warn("upstream finish failed", "host", f.Target.Host, "method", method, "err", err)
 		p.page(w, http.StatusBadGateway, pageData{Error: userMessage(err, "サーバーでのログインを確認できませんでした。")})
 		return
@@ -396,6 +439,7 @@ func (p *Provider) callback(w http.ResponseWriter, r *http.Request) {
 	if p.Canonical != nil {
 		h, err := p.Canonical(r.Context(), *f.Target, id)
 		if err != nil {
+			p.revokePendingLink(r, f.PendingLink)
 			slog.Warn("canonical host", "server", f.Target.APIHostOrHost(), "err", err)
 			p.page(w, http.StatusBadGateway, pageData{Error: userMessage(err, "アカウントのドメインを確認できませんでした。")})
 			return
@@ -420,6 +464,10 @@ func (p *Provider) callback(w http.ResponseWriter, r *http.Request) {
 	// gates, old-token revokes for a proven account) is either local or
 	// needs a proven account or a fresh session, so it takes no slot.
 	release()
+	if f.ReauthSub != "" || f.LinkSub != "" {
+		p.revokePendingLink(r, f.PendingLink)
+		f.PendingLink = nil
+	}
 	if f.ReauthSub != "" {
 		// Step-up re-authentication (spec 5): the session must still be
 		// the same person, and the account just proven must already be
@@ -481,11 +529,16 @@ func (p *Provider) callback(w http.ResponseWriter, r *http.Request) {
 	if p.Auth != nil {
 		res, err := p.Auth.Login(r.Context(), *f.Target, method, id, false)
 		if err != nil {
+			p.revokePendingLink(r, f.PendingLink)
 			slog.Info("login refused", "acct", id.Acct(), "err", err)
 			p.page(w, http.StatusForbidden, pageData{Error: userMessage(err, "このアカウントではログインできません。")})
 			return
 		}
 		if res.NeedsConfirm {
+			// The "existing" account is new too: the held account
+			// is given back and this login gets its own prompt.
+			p.revokePendingLink(r, f.PendingLink)
+			f.PendingLink = nil
 			// This login would create a new person (spec 5): ask
 			// first, so someone who already has an account here
 			// does not grow a second Matrix account by accident.
@@ -504,6 +557,35 @@ func (p *Provider) callback(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		sub, claimID, localpart = res.Sub, res.Identity, res.Localpart
+		if f.PendingLink != nil {
+			pl := f.PendingLink
+			if pl.Identity.Host == id.Host && pl.Identity.ID == id.ID {
+				// They signed in with the held account itself:
+				// nothing to link. Give back the earlier token
+				// unless it is the one just stored.
+				if pl.Token != id.Token {
+					p.revokePendingLink(r, pl)
+				}
+				f.PendingLink = nil
+			} else {
+				// Existing login succeeded with both accounts
+				// proven just now (spec 5): ask before linking,
+				// never link silently. The downstream code is
+				// issued after the answer, either way.
+				pl.Sub, pl.SessionGen = res.Sub, res.SessionGen
+				pl.Claim, pl.Localpart = res.Identity, res.Localpart
+				if p.Session {
+					p.setSession(w, sub, res.SessionGen)
+				}
+				f.Target, f.Up = nil, nil
+				if err := p.setFlow(w, f); err != nil {
+					http.Error(w, "internal error", http.StatusInternalServerError)
+					return
+				}
+				p.pendingLinkPage(w, f, "")
+				return
+			}
+		}
 		if p.Session {
 			// A downstream login is the person authenticating upstream,
 			// so the session it issues starts fresh for step-up: account
@@ -511,6 +593,8 @@ func (p *Provider) callback(w http.ResponseWriter, r *http.Request) {
 			p.setSession(w, sub, res.SessionGen)
 		}
 	} else if p.Gate != nil {
+		p.revokePendingLink(r, f.PendingLink)
+		f.PendingLink = nil
 		if err := p.Gate(r.Context(), id, sub); err != nil {
 			slog.Info("login refused", "acct", id.Acct(), "err", err)
 			p.page(w, http.StatusForbidden, pageData{Error: userMessage(err, "このアカウントではログインできません。")})
@@ -687,6 +771,46 @@ button{margin-top:.8rem;padding:.6rem 1.2rem;font-size:1rem}` + pageCSS + `</sty
 ` + footerTmpl + `
 </body></html>`))
 
+// revokePendingLink gives back the held account's token, once.
+// The nonce is spent so a replayed cookie cannot send the revoke
+// again. Best effort: a failed revoke is logged, and the token's
+// scope is the login scope only.
+func (p *Provider) revokePendingLink(r *http.Request, pl *pendingLink) {
+	if pl == nil || pl.Token == "" {
+		return
+	}
+	if !p.consumePending(pl.ID) {
+		return
+	}
+	p.revokeHeldToken(r, pl)
+}
+
+// revokeHeldToken is revokePendingLink without spending the nonce,
+// for callers that already spent it.
+func (p *Provider) revokeHeldToken(r *http.Request, pl *pendingLink) {
+	if pl == nil || pl.Token == "" {
+		return
+	}
+	if up, ok := p.Upstreams[pl.Method]; ok {
+		if err := up.Revoke(r.Context(), pl.Target, pl.Token); err != nil {
+			slog.Warn("upstream revoke of held account failed", "host", pl.Target.Host, "err", err)
+		}
+	}
+}
+
+// abandonPendingLink drops a held account when a different flow
+// takes over the flow cookie (a fresh authorize, or an account
+// management flow): the hold does not survive into another flow.
+func (p *Provider) abandonPendingLink(r *http.Request) {
+	if f, ok := p.getFlow(r); ok {
+		p.revokePendingLink(r, f.PendingLink)
+	}
+}
+
+func (p *Provider) pendingLinkExpired(pl *pendingLink) bool {
+	return pl != nil && p.now().UnixNano() > pl.ExpiresAt
+}
+
 // registerPage asks whether an existing account is being forgotten
 // before a new person is created (spec 5).
 func (p *Provider) registerPage(w http.ResponseWriter, f *flow) {
@@ -705,7 +829,7 @@ button{margin-top:.8rem;padding:.6rem 1.2rem;font-size:1rem}` + pageCSS + `</sty
 <h1>既存のアカウントはありませんか？</h1>
 {{if .Dest}}<p>戻り先: {{.Dest}}</p>{{end}}
 <p>{{.Acct}} はまだ紐づいていません。このまま進むと新しいアカウントが作られます。</p>
-<p><small>既にアカウントがある場合は、そちらでログインしてから紐付け管理でこのアカウントを追加すると、同じアカウントを使い続けられます。</small></p>
+<p><small>既にアカウントがある場合は、そちらでログインすると、このアカウントを紐付けるか確認します。</small></p>
 <form method="post" action="/register">
 <button type="submit" name="action" value="existing">既存のアカウントでログインする</button>
 <button type="submit" name="action" value="register">新規登録する</button>
@@ -734,12 +858,10 @@ func (p *Provider) consumePending(id string) bool {
 }
 
 // register answers the confirmation: create the person and continue
-// downstream, or abandon creation and go back to the login form so
-// the person can sign in with the account they already have (and add
-// this one afterwards from /account). The proven account is not kept
-// across that detour: holding it while another login happens would
-// need state the bridge deliberately does not keep, and re-proving
-// it from /account is one upstream round trip.
+// downstream, or hold the proven account for FlowTTL and go back to
+// the login form so the person can sign in with the account they
+// already have; that login then asks whether to link the held
+// account (spec 5), so it does not need proving again.
 func (p *Provider) register(w http.ResponseWriter, r *http.Request) {
 	if o := r.Header.Get("Origin"); o != "" && o != originOf(p.Issuer) {
 		http.Error(w, "cross-origin request", http.StatusForbidden)
@@ -758,14 +880,19 @@ func (p *Provider) register(w http.ResponseWriter, r *http.Request) {
 	pending := f.Pending
 	switch r.PostFormValue("action") {
 	case "existing":
-		// Give the proven account's token back: nothing is created
-		// and nothing is kept.
-		if pending.Token != "" {
-			if up, ok := p.Upstreams[pending.Method]; ok {
-				if err := up.Revoke(r.Context(), *f.Target, pending.Token); err != nil {
-					slog.Warn("upstream revoke of declined registration failed", "host", f.Target.Host, "err", err)
-				}
-			}
+		// Keep the proven account for FlowTTL while they sign in
+		// with the existing one (spec 5): if that login succeeds,
+		// they are asked whether to link this account, instead of
+		// proving it again from /account. Nothing is created yet.
+		nonce := make([]byte, 16)
+		if _, err := rand.Read(nonce); err != nil {
+			http.Error(w, "internal error", http.StatusInternalServerError)
+			return
+		}
+		f.PendingLink = &pendingLink{
+			ID: hex.EncodeToString(nonce), Method: pending.Method,
+			Target: *f.Target, Identity: pending.Identity, Token: pending.Token,
+			ExpiresAt: p.now().Add(FlowTTL).UnixNano(),
 		}
 		f.Pending, f.Target, f.Up = nil, nil, nil
 		if err := p.setFlow(w, f); err != nil {
@@ -773,7 +900,7 @@ func (p *Provider) register(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		p.page(w, http.StatusOK, pageData{Form: true, Dest: hostOf(f.RedirectURI),
-			Notice: "既存のアカウントでログインしてください。ログイン後、アカウントの紐付け管理から今回のアカウントを追加できます。"})
+			Notice: "既存のアカウントでログインしてください。ログイン後、" + pending.Identity.Acct() + " を紐付けるか確認します。"})
 	case "register":
 		p.clearFlow(w)
 		id := pending.Identity
@@ -795,6 +922,123 @@ func (p *Provider) register(w http.ResponseWriter, r *http.Request) {
 		}
 		slog.Info("login", "acct", id.Acct(), "client", f.ClientID, "registered", true)
 		p.issueCode(w, r, f, res.Sub, res.Identity, res.Localpart, false)
+	default:
+		p.page(w, http.StatusBadRequest, pageData{Error: "ログインし直してください。"})
+	}
+}
+
+// pendingLinkPage asks whether to link the held account to the
+// person who just signed in with an existing account (spec 5).
+// Both accounts were proven within FlowTTL, so this is the same
+// both-sides proof /account linking requires, without proving the
+// new account again. Linking is never silent.
+func (p *Provider) pendingLinkPage(w http.ResponseWriter, f *flow, errMsg string) {
+	w.Header().Set("Content-Type", "text/html; charset=utf-8")
+	_ = pendingLinkTmpl.Execute(w, struct {
+		Acct, Dest, Error, OperatorURL string
+		Failed                         bool
+	}{f.PendingLink.Identity.Acct(), hostOf(f.RedirectURI), errMsg, p.OperatorURL, f.PendingLink.Failed})
+}
+
+var pendingLinkTmpl = template.Must(template.New("pendinglink").Parse(`<!doctype html>
+<html lang="ja"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>アカウントを紐付けますか？</title>
+<style>body{max-width:28rem}
+button{margin-top:.8rem;padding:.6rem 1.2rem;font-size:1rem}` + pageCSS + `</style></head><body>
+<h1>アカウントを紐付けますか？</h1>
+{{if .Dest}}<p>戻り先: {{.Dest}}</p>{{end}}
+{{if .Error}}<p class="err">{{.Error}}</p>{{end}}
+{{if .Failed}}
+<form method="post" action="/pending-link">
+<button type="submit" name="action" value="skip">続ける</button>
+</form>
+{{else}}
+<p>{{.Acct}} をこのアカウントに紐付けますか？</p>
+<form method="post" action="/pending-link">
+<button type="submit" name="action" value="link">紐付ける</button>
+<button type="submit" name="action" value="skip">紐付けない</button>
+</form>
+{{end}}
+` + footerTmpl + `
+</body></html>`))
+
+// pendingLink answers the link question after an existing-account
+// login. Either answer continues downstream with a code for the
+// existing person; declining gives the held token back. Policy,
+// cooldown and conflicts are judged again at link time by
+// Auth.Link, exactly as from /account.
+func (p *Provider) pendingLink(w http.ResponseWriter, r *http.Request) {
+	if o := r.Header.Get("Origin"); o != "" && o != originOf(p.Issuer) {
+		http.Error(w, "cross-origin request", http.StatusForbidden)
+		return
+	}
+	f, ok := p.getFlow(r)
+	if !ok || f.PendingLink == nil || f.PendingLink.Sub == "" || p.Auth == nil {
+		p.page(w, http.StatusBadRequest, pageData{Error: "ログインの有効期限が切れました。ログインし直してください。"})
+		return
+	}
+	pl := f.PendingLink
+	if !p.consumePending(pl.ID) {
+		p.clearFlow(w)
+		p.page(w, http.StatusBadRequest, pageData{Error: "この確認は既に済んでいます。ログインし直してください。"})
+		return
+	}
+	// The session issued by the existing login must still be the
+	// same person under the same generation.
+	if s, ok, verr := p.validSession(r); verr != nil {
+		slog.Warn("session check failed", "err", verr)
+		http.Error(w, "internal error", http.StatusInternalServerError)
+		return
+	} else if !ok || s.Sub != pl.Sub || s.Gen != pl.SessionGen {
+		p.revokeHeldToken(r, pl)
+		p.clearFlow(w)
+		p.page(w, http.StatusForbidden, pageData{Error: "ブリッジへのログインが切れました。ログインし直してください。"})
+		return
+	}
+	action := r.PostFormValue("action")
+	if p.pendingLinkExpired(pl) && !pl.Failed {
+		// The hold ran out at the question: no link, but the
+		// existing login itself stands, so continue downstream.
+		p.revokeHeldToken(r, pl)
+		action = "skip"
+	}
+	switch action {
+	case "skip":
+		p.clearFlow(w)
+		if !pl.Failed {
+			p.revokeHeldToken(r, pl)
+		}
+		p.issueCode(w, r, f, pl.Sub, pl.Claim, pl.Localpart, false)
+	case "link":
+		if pl.Failed {
+			p.page(w, http.StatusBadRequest, pageData{Error: "ログインし直してください。"})
+			return
+		}
+		id := pl.Identity
+		id.Token = pl.Token
+		if err := p.Auth.Link(r.Context(), pl.Sub, pl.Target, pl.Method, id); err != nil {
+			slog.Info("pending link refused", "acct", id.Acct(), "err", err)
+			// The token was not stored; give it back and offer
+			// only the way downstream, under a fresh nonce.
+			p.revokeHeldToken(r, pl)
+			nonce := make([]byte, 16)
+			if _, err := rand.Read(nonce); err != nil {
+				http.Error(w, "internal error", http.StatusInternalServerError)
+				return
+			}
+			pl.ID, pl.Token, pl.Failed = hex.EncodeToString(nonce), "", true
+			pl.ExpiresAt = p.now().Add(FlowTTL).UnixNano()
+			if err := p.setFlow(w, f); err != nil {
+				http.Error(w, "internal error", http.StatusInternalServerError)
+				return
+			}
+			p.pendingLinkPage(w, f, userMessage(err, "このアカウントは紐付けできませんでした。"))
+			return
+		}
+		p.clearFlow(w)
+		slog.Info("pending link", "acct", id.Acct())
+		p.issueCode(w, r, f, pl.Sub, pl.Claim, pl.Localpart, false)
 	default:
 		p.page(w, http.StatusBadRequest, pageData{Error: "ログインし直してください。"})
 	}

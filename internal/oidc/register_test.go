@@ -6,6 +6,7 @@ import (
 	"net/url"
 	"strings"
 	"testing"
+	"time"
 )
 
 // toPrompt runs a DB-mode login for a brand-new account up to the
@@ -93,7 +94,167 @@ func TestRegisterConfirmCreatesAndReturnsDownstream(t *testing.T) {
 	}
 }
 
-func TestRegisterDeclineCreatesNothingAndReturnsToLogin(t *testing.T) {
+// toLinkPrompt runs the detour: new account, register prompt,
+// "existing account", then signing in with a different, existing
+// account, up to the link question. The precondition is asserted:
+// the link question really is shown and nothing was created or
+// linked yet, so a regression that links silently or drops the
+// held account fails here.
+func toLinkPrompt(t *testing.T, e *env, fa *fakeAuth) string {
+	t.Helper()
+	toPrompt(t, e, fa)
+	resp, err := e.c.PostForm(e.srv.URL+"/register", url.Values{"action": {"existing"}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	b, _ := io.ReadAll(resp.Body)
+	resp.Body.Close()
+	if resp.StatusCode != http.StatusOK || !strings.Contains(string(b), "既存のアカウントでログインしてください") {
+		t.Fatalf("existing choice: %d %s", resp.StatusCode, b)
+	}
+	if fa.creates != 0 || len(fa.linked) != 0 {
+		t.Fatalf("created or linked before existing login: creates=%d linked=%v", fa.creates, fa.linked)
+	}
+	if len(e.up.revoked) != 0 {
+		t.Fatalf("held token given back before existing login: %v", e.up.revoked)
+	}
+	// Sign in with the existing account (a different upstream
+	// account, already a person).
+	fa.newPerson = false
+	e.up.id.ID, e.up.id.Username = "old1", "oldokin"
+	e.up.id.Token = "existing-token"
+	resp2, err := e.c.PostForm(e.srv.URL+"/authorize", url.Values{"handle": {"@oldokin@mi.example"}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer resp2.Body.Close()
+	b2, _ := io.ReadAll(resp2.Body)
+	if resp2.StatusCode != http.StatusOK || !strings.Contains(string(b2), "okin@mi.example をこのアカウントに紐付けますか？") {
+		t.Fatalf("expected link question, got %d %s", resp2.StatusCode, b2)
+	}
+	if len(fa.linked) != 0 {
+		t.Fatalf("linked silently before consent: %v", fa.linked)
+	}
+	return string(b2)
+}
+
+func TestPendingLinkConsentLinksAndReturnsDownstream(t *testing.T) {
+	e := newEnv(t)
+	fa := &fakeAuth{}
+	e.p.Auth, e.p.Accounts, e.p.Session = fa, fa, true
+	e.up.id.Token = "upstream-token"
+	toLinkPrompt(t, e, fa)
+	// Keep the flow cookie to replay after answering.
+	u, _ := url.Parse(e.srv.URL)
+	var flowCookie *http.Cookie
+	for _, c := range e.c.Jar.Cookies(u) {
+		if strings.Contains(c.Name, "flow") {
+			flowCookie = c
+		}
+	}
+	if flowCookie == nil {
+		t.Fatal("no flow cookie at link question")
+	}
+	resp, err := e.c.PostForm(e.srv.URL+"/pending-link", url.Values{"action": {"link"}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusSeeOther {
+		b, _ := io.ReadAll(resp.Body)
+		t.Fatalf("link answer: %d %s", resp.StatusCode, b)
+	}
+	loc, _ := url.Parse(resp.Header.Get("Location"))
+	if loc.Query().Get("code") == "" {
+		t.Fatalf("link answer did not return a code: %s", loc)
+	}
+	if len(fa.linked) != 1 || fa.linked[0] != "person-sub:okin@mi.example" {
+		t.Fatalf("linked = %v", fa.linked)
+	}
+	if len(e.up.revoked) != 0 {
+		t.Fatalf("linked token given back: %v", e.up.revoked)
+	}
+	// Replay: no second link, no second code.
+	req, _ := http.NewRequest("POST", e.srv.URL+"/pending-link",
+		strings.NewReader(url.Values{"action": {"link"}}.Encode()))
+	req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+	req.AddCookie(flowCookie)
+	for _, c := range e.c.Jar.Cookies(u) {
+		if strings.Contains(c.Name, "session") {
+			req.AddCookie(c)
+		}
+	}
+	replay, err := http.DefaultClient.Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer replay.Body.Close()
+	rb, _ := io.ReadAll(replay.Body)
+	if replay.StatusCode == http.StatusSeeOther || strings.Contains(string(rb), "code=") {
+		t.Fatalf("replay issued another code: %d %s", replay.StatusCode, rb)
+	}
+	if len(fa.linked) != 1 {
+		t.Fatalf("replay linked again: %v", fa.linked)
+	}
+}
+
+func TestPendingLinkDeclineReturnsDownstreamWithoutLinking(t *testing.T) {
+	e := newEnv(t)
+	fa := &fakeAuth{}
+	e.p.Auth, e.p.Accounts, e.p.Session = fa, fa, true
+	e.up.id.Token = "upstream-token"
+	toLinkPrompt(t, e, fa)
+	resp, err := e.c.PostForm(e.srv.URL+"/pending-link", url.Values{"action": {"skip"}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusSeeOther {
+		b, _ := io.ReadAll(resp.Body)
+		t.Fatalf("skip answer: %d %s", resp.StatusCode, b)
+	}
+	loc, _ := url.Parse(resp.Header.Get("Location"))
+	if loc.Query().Get("code") == "" {
+		t.Fatalf("skip did not return a code: %s", loc)
+	}
+	if len(fa.linked) != 0 {
+		t.Fatalf("declined but linked: %v", fa.linked)
+	}
+	if len(e.up.revoked) != 1 || e.up.revoked[0] != "upstream-token" {
+		t.Fatalf("declined held token not given back: %v", e.up.revoked)
+	}
+}
+
+func TestPendingLinkRefusalOffersOnlyDownstream(t *testing.T) {
+	e := newEnv(t)
+	fa := &fakeAuth{linkErr: &UserError{Msg: "このアカウントは既に別の利用者に紐づいています。"}}
+	e.p.Auth, e.p.Accounts, e.p.Session = fa, fa, true
+	e.up.id.Token = "upstream-token"
+	toLinkPrompt(t, e, fa)
+	resp, err := e.c.PostForm(e.srv.URL+"/pending-link", url.Values{"action": {"link"}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	b, _ := io.ReadAll(resp.Body)
+	resp.Body.Close()
+	if resp.StatusCode != http.StatusOK || !strings.Contains(string(b), "既に別の利用者") {
+		t.Fatalf("link refusal: %d %s", resp.StatusCode, b)
+	}
+	if len(e.up.revoked) != 1 || e.up.revoked[0] != "upstream-token" {
+		t.Fatalf("refused held token not given back: %v", e.up.revoked)
+	}
+	resp2, err := e.c.PostForm(e.srv.URL+"/pending-link", url.Values{"action": {"skip"}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer resp2.Body.Close()
+	loc, _ := url.Parse(resp2.Header.Get("Location"))
+	if resp2.StatusCode != http.StatusSeeOther || loc.Query().Get("code") == "" {
+		t.Fatalf("continue after refusal: %d %s", resp2.StatusCode, loc)
+	}
+}
+
+func TestPendingLinkDroppedWhenExistingLoginDenied(t *testing.T) {
 	e := newEnv(t)
 	fa := &fakeAuth{}
 	e.p.Auth, e.p.Accounts, e.p.Session = fa, fa, true
@@ -103,28 +264,70 @@ func TestRegisterDeclineCreatesNothingAndReturnsToLogin(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer resp.Body.Close()
-	b, _ := io.ReadAll(resp.Body)
-	if resp.StatusCode != http.StatusOK || !strings.Contains(string(b), "既存のアカウントでログインしてください") {
-		t.Fatalf("decline: %d %s", resp.StatusCode, b)
+	resp.Body.Close()
+	e.up.deny = true
+	resp2, err := e.c.PostForm(e.srv.URL+"/authorize", url.Values{"handle": {"@oldokin@mi.example"}})
+	if err != nil {
+		t.Fatal(err)
 	}
-	if fa.creates != 0 {
-		t.Fatalf("decline created a person: %d", fa.creates)
+	defer resp2.Body.Close()
+	if len(fa.linked) != 0 {
+		t.Fatalf("linked after denied login: %v", fa.linked)
 	}
 	if len(e.up.revoked) != 1 || e.up.revoked[0] != "upstream-token" {
-		t.Fatalf("declined token not given back: %v", e.up.revoked)
+		t.Fatalf("held token not given back after denial: %v", e.up.revoked)
 	}
-	// The same downstream flow continues: signing in with the
-	// existing account completes without another prompt.
+}
+
+func TestPendingLinkExpiresDuringExistingLogin(t *testing.T) {
+	e := newEnv(t)
+	fa := &fakeAuth{}
+	e.p.Auth, e.p.Accounts, e.p.Session = fa, fa, true
+	e.up.id.Token = "upstream-token"
+	toPrompt(t, e, fa)
+	resp, err := e.c.PostForm(e.srv.URL+"/register", url.Values{"action": {"existing"}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	resp.Body.Close()
+	// Start the existing login inside the hold window (the flow
+	// cookie is resealed then), and let the deadline pass before
+	// the callback: the deadline, not the cookie, must drop it.
+	e.now = e.now.Add(FlowTTL - time.Minute)
 	fa.newPerson = false
-	resp2, err := e.c.PostForm(e.srv.URL+"/authorize", url.Values{"handle": {"@okin@mi.example"}})
+	e.up.id.ID, e.up.id.Username = "old1", "oldokin"
+	e.up.id.Token = "existing-token"
+	noFollow := &http.Client{Jar: e.c.Jar, CheckRedirect: func(req *http.Request, via []*http.Request) error {
+		return http.ErrUseLastResponse
+	}}
+	start, err := noFollow.PostForm(e.srv.URL+"/authorize", url.Values{"handle": {"@oldokin@mi.example"}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	cb := start.Header.Get("Location")
+	start.Body.Close()
+	if cb == "" {
+		t.Fatal("existing login did not go upstream")
+	}
+	e.now = e.now.Add(2 * time.Minute)
+	resp2, err := noFollow.Get(cb)
 	if err != nil {
 		t.Fatal(err)
 	}
 	defer resp2.Body.Close()
 	if resp2.StatusCode != http.StatusSeeOther {
-		b2, _ := io.ReadAll(resp2.Body)
-		t.Fatalf("existing login after decline: %d %s", resp2.StatusCode, b2)
+		b, _ := io.ReadAll(resp2.Body)
+		t.Fatalf("existing login after hold expiry: %d %s", resp2.StatusCode, b)
+	}
+	loc, _ := url.Parse(resp2.Header.Get("Location"))
+	if loc.Query().Get("code") == "" {
+		t.Fatalf("no code after hold expiry: %s", loc)
+	}
+	if len(fa.linked) != 0 {
+		t.Fatalf("linked after hold expiry: %v", fa.linked)
+	}
+	if len(e.up.revoked) != 1 || e.up.revoked[0] != "upstream-token" {
+		t.Fatalf("expired held token not given back: %v", e.up.revoked)
 	}
 }
 

@@ -238,6 +238,7 @@ func (p *Provider) Register(mux *http.ServeMux) {
 	mux.Handle("POST /authorize", secure(http.HandlerFunc(p.login)))
 	mux.Handle("GET /callback/{method}", secure(http.HandlerFunc(p.callback)))
 	mux.Handle("POST /register", secure(http.HandlerFunc(p.register)))
+	mux.Handle("POST /pending-link", secure(http.HandlerFunc(p.pendingLink)))
 	mux.HandleFunc("POST /token", p.token)
 	mux.HandleFunc("GET /userinfo", p.userinfo)
 	mux.HandleFunc("POST /userinfo", p.userinfo)

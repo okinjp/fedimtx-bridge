@@ -25,6 +25,8 @@ type fakeAuth struct {
 	// reauthErr, when set, refuses re-authentication (someone else's
 	// account, say).
 	reauthErr error
+	// linkErr, when set, refuses linking (cooldown, conflict, policy).
+	linkErr error
 	// newPerson makes Login without creation allowed answer
 	// NeedsConfirm, like a first-ever account in DB mode.
 	newPerson bool
@@ -52,6 +54,9 @@ func (f *fakeAuth) Login(_ context.Context, t Target, _ string, id identity.Iden
 }
 
 func (f *fakeAuth) Link(_ context.Context, sub string, t Target, _ string, id identity.Identity) error {
+	if f.linkErr != nil {
+		return f.linkErr
+	}
 	f.linkTarget = t
 	f.linked = append(f.linked, sub+":"+id.Acct())
 	return nil

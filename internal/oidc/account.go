@@ -139,6 +139,9 @@ func (p *Provider) startUpstream(w http.ResponseWriter, r *http.Request, sub, in
 		p.renderAccount(w, r, sub, "", userMessage(err, "サーバーに接続できませんでした。"))
 		return false
 	}
+	// This flow replaces the flow cookie; a held account from an
+	// abandoned register detour is given back, not carried over.
+	p.abandonPendingLink(r)
 	f.Target, f.Up = &t, state
 	if err := p.setFlow(w, f); err != nil {
 		http.Error(w, "internal error", http.StatusInternalServerError)
