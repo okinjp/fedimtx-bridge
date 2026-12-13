@@ -69,15 +69,7 @@ func (c *Client) VerifyPassword(ctx context.Context, user, password string) (str
 // returned separately so a refused login is not an error value
 // carrying the homeserver's wording about the account.
 func (c *Client) call(ctx context.Context, method, path, token string, body, out any) (int, error) {
-	var rd io.Reader
-	if body != nil {
-		b, err := json.Marshal(body)
-		if err != nil {
-			return 0, err
-		}
-		rd = bytes.NewReader(b)
-	}
-	req, err := http.NewRequestWithContext(ctx, method, strings.TrimSuffix(c.BaseURL, "/")+path, rd)
+	req, err := c.newRequest(ctx, method, path, body)
 	if err != nil {
 		return 0, err
 	}

@@ -24,7 +24,11 @@ import (
 // so it cannot leak to another host.
 type Client struct {
 	BaseURL string // no trailing slash
-	Token   string
+	// HostHeader, when set, replaces the Host header derived from
+	// BaseURL, for a reverse proxy reached by loopback address
+	// that routes by virtual host. Empty sends the BaseURL host.
+	HostHeader string
+	Token      string
 	// AdminRoomID is the Tuwunel admin room associate commands are
 	// sent to (spec 11). Empty disables Associate/OAuthDelete.
 	AdminRoomID string
@@ -76,17 +80,32 @@ func (c *Client) httpClient() *http.Client {
 	}
 }
 
-// do sends one request and decodes a JSON answer into out (may be nil).
-func (c *Client) do(ctx context.Context, method, path string, body, out any) error {
+// newRequest builds one request to BaseURL+path, applying the
+// configured Host header override. Every request this client makes
+// goes through here, so the override cannot be forgotten on one
+// path (login proof, associate, admin calls alike).
+func (c *Client) newRequest(ctx context.Context, method, path string, body any) (*http.Request, error) {
 	var rd io.Reader
 	if body != nil {
 		b, err := json.Marshal(body)
 		if err != nil {
-			return err
+			return nil, err
 		}
 		rd = bytes.NewReader(b)
 	}
 	req, err := http.NewRequestWithContext(ctx, method, strings.TrimSuffix(c.BaseURL, "/")+path, rd)
+	if err != nil {
+		return nil, err
+	}
+	if c.HostHeader != "" {
+		req.Host = c.HostHeader
+	}
+	return req, nil
+}
+
+// do sends one request and decodes a JSON answer into out (may be nil).
+func (c *Client) do(ctx context.Context, method, path string, body, out any) error {
+	req, err := c.newRequest(ctx, method, path, body)
 	if err != nil {
 		return err
 	}

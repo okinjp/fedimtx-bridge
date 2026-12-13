@@ -281,6 +281,41 @@ admin_room_id = "!room:fediu.casa"
 	if !c.MatrixSelfLink() {
 		t.Error("self-link not offered with every piece configured")
 	}
+	// A DNS-named base_url keeps its own Host; a loopback/IP one
+	// defaults the Host header to server_name, since a proxy
+	// reached by address routes by virtual host name.
+	if c.Matrix.HostHeader != "" {
+		t.Errorf("host_header %q for DNS base_url, want empty", c.Matrix.HostHeader)
+	}
+	loopback := strings.Replace(full,
+		`base_url = "https://fediu.casa"`, `base_url = "http://127.0.0.1:8080"`, 1)
+	loopback = strings.Replace(loopback,
+		`server_name = "fediu.casa"`, `server_name = "matrix.fediu.casa"`, 1)
+	c, err = load(t, loopback)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if c.Matrix.HostHeader != "matrix.fediu.casa" {
+		t.Errorf("host_header %q for loopback base_url, want server_name", c.Matrix.HostHeader)
+	}
+	// An explicit host_header wins over the default.
+	c, err = load(t, loopback+`host_header = "other.example"`+"\n")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if c.Matrix.HostHeader != "other.example" {
+		t.Errorf("explicit host_header %q, want other.example", c.Matrix.HostHeader)
+	}
+	// Malformed values and a host_header without base_url are refused.
+	for _, bad := range []string{"https://matrix.fediu.casa", "matrix fediu.casa", "matrix.fediu.casa/path"} {
+		if _, err := load(t, loopback+`host_header = "`+bad+`"`+"\n"); err == nil {
+			t.Errorf("host_header %q accepted", bad)
+		}
+	}
+	noBase := strings.Replace(loopback, `base_url = "http://127.0.0.1:8080"`+"\n", "", 1)
+	if _, err := load(t, noBase+`host_header = "matrix.fediu.casa"`+"\n"); err == nil {
+		t.Error("host_header without base_url accepted")
+	}
 	// An alias is not a room ID, and stateless cannot self-link.
 	if _, err := load(t, strings.Replace(full, "!room:fediu.casa", "#admins:fediu.casa", 1)); err == nil {
 		t.Error("admin room alias accepted")

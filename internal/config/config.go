@@ -82,6 +82,18 @@ type Matrix struct {
 	// as "https://fediu.casa". http is accepted for a closed lab
 	// network; the admin token travels on it, so prefer https.
 	BaseURL string `toml:"base_url"`
+	// HostHeader, when set, is sent as the HTTP Host header instead
+	// of the BaseURL host. It is for a BaseURL that reaches a
+	// reverse proxy by loopback address or IP while the proxy
+	// routes by virtual host (for example base_url
+	// "http://127.0.0.1:8080" with host_header "matrix.example.org"
+	// for an nginx receiver shared by several names). TLS
+	// verification still uses the BaseURL host, so this is meant
+	// for plain-http loopback hops, not for renaming an https
+	// endpoint. When empty and BaseURL's host is an IP address or
+	// localhost, it defaults to ServerName (see validation); a
+	// DNS-named BaseURL keeps its own host.
+	HostHeader string `toml:"host_header"`
 	// ServerName is the Matrix server name in user IDs
 	// (@localpart:server_name). It can differ from the BaseURL host.
 	ServerName string `toml:"server_name"`
@@ -447,9 +459,35 @@ func (c *Config) validateOnDead() []error {
 			errs = append(errs, fmt.Errorf("matrix.base_url: must be an http(s) URL without user, query or fragment: %q", m.BaseURL))
 		}
 	}
+	m.HostHeader = strings.ToLower(strings.TrimSpace(m.HostHeader))
+	if m.HostHeader != "" {
+		if m.BaseURL == "" {
+			errs = append(errs, errors.New("matrix.host_header requires matrix.base_url"))
+		}
+		if !validHostHeader(m.HostHeader) {
+			errs = append(errs, fmt.Errorf("matrix.host_header: %q is not a host[:port]", m.HostHeader))
+		}
+	}
 	m.ServerName = strings.ToLower(strings.TrimSpace(m.ServerName))
 	if m.ServerName != "" && strings.ContainsAny(m.ServerName, "@ \t/") {
 		errs = append(errs, fmt.Errorf("matrix.server_name: %q is not a server name", m.ServerName))
+	}
+	// Default the Host header to the server name when base_url
+	// reaches the proxy by IP address or localhost: that address
+	// cannot be the virtual host name the proxy routes by, and
+	// the server name usually is. A base_url with a DNS name is
+	// left alone, since that name is presumably the virtual host
+	// already and may differ from the server name (delegation).
+	// An explicit host_header always wins; to send the base_url
+	// host anyway, set host_header to that host explicitly.
+	if m.HostHeader == "" && m.ServerName != "" && m.BaseURL != "" {
+		if u, err := url.Parse(m.BaseURL); err == nil {
+			if h := u.Hostname(); h == "localhost" {
+				m.HostHeader = m.ServerName
+			} else if _, err := netip.ParseAddr(h); err == nil {
+				m.HostHeader = m.ServerName
+			}
+		}
 	}
 	if m.AdminUserID != "" && !ValidMatrixUserID(m.AdminUserID) {
 		errs = append(errs, fmt.Errorf("matrix.admin_user_id: %q is not a Matrix user ID (@localpart:server)", m.AdminUserID))
@@ -481,6 +519,17 @@ func (c *Config) validateOnDead() []error {
 		}
 	}
 	return errs
+}
+
+// validHostHeader checks the host[:port] shape of a Host header
+// value: no scheme, user, path, query or spaces. A bracketed IPv6
+// literal with a port is accepted.
+func validHostHeader(s string) bool {
+	if strings.ContainsAny(s, " \t/@?#\\") {
+		return false
+	}
+	u, err := url.Parse("//" + s)
+	return err == nil && u.Host == s && u.Hostname() != ""
 }
 
 // ValidMatrixUserID checks the @localpart:server shape. The localpart

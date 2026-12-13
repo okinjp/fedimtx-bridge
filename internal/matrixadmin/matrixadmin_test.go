@@ -13,15 +13,15 @@ import (
 var ctx = context.Background()
 
 type seen struct {
-	method, path, auth string
-	body               map[string]any
+	method, path, auth, host string
+	body                     map[string]any
 }
 
 func server(t *testing.T, h func(w http.ResponseWriter, r *http.Request, s *seen)) (*Client, *[]seen) {
 	t.Helper()
 	var got []seen
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		s := seen{method: r.Method, path: r.RequestURI, auth: r.Header.Get("Authorization")}
+		s := seen{method: r.Method, path: r.RequestURI, auth: r.Header.Get("Authorization"), host: r.Host}
 		if b, _ := io.ReadAll(r.Body); len(b) > 0 {
 			json.Unmarshal(b, &s.body)
 		}
@@ -142,5 +142,39 @@ func TestRedirectNotFollowed(t *testing.T) {
 	}
 	if len(*got) != 1 {
 		t.Errorf("followed redirect: %v", *got)
+	}
+}
+
+// The Host header override must ride on every request path: the
+// admin calls (do) and the password proof (call) alike, because a
+// vhost-routing reverse proxy reached by loopback address answers
+// neither without it. The request count is asserted first, so the
+// host checks cannot pass vacuously.
+func TestHostHeaderSentOnEveryPath(t *testing.T) {
+	c, got := server(t, func(w http.ResponseWriter, r *http.Request, s *seen) {
+		switch r.URL.Path {
+		case "/_matrix/client/v3/login":
+			json.NewEncoder(w).Encode(map[string]string{
+				"user_id": "@existing:fediu.casa", "access_token": "proof-token", "device_id": "DEV1"})
+		case "/_matrix/client/v3/logout":
+			json.NewEncoder(w).Encode(map[string]any{})
+		default: // lock
+			json.NewEncoder(w).Encode(map[string]bool{"locked": true})
+		}
+	})
+	c.HostHeader = "matrix.fediu.casa"
+	if err := c.SetLocked(ctx, "@a:fediu.casa", true); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := c.VerifyPassword(ctx, "existing", "hunter2"); err != nil {
+		t.Fatal(err)
+	}
+	if len(*got) != 3 {
+		t.Fatalf("requests %v, want lock, login, logout", *got)
+	}
+	for _, s := range *got {
+		if s.host != "matrix.fediu.casa" {
+			t.Errorf("%s %s Host %q, want matrix.fediu.casa", s.method, s.path, s.host)
+		}
 	}
 }

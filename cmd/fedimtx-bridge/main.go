@@ -106,7 +106,7 @@ func buildMatrix(cfg *config.Config) (*matrixadmin.Client, error) {
 	if strings.HasPrefix(cfg.Matrix.BaseURL, "http://") {
 		slog.Warn("matrix.base_url is http: the admin token travels unencrypted; only for a closed network")
 	}
-	return &matrixadmin.Client{BaseURL: cfg.Matrix.BaseURL, Token: token, AdminRoomID: cfg.Matrix.AdminRoomID, ServerName: cfg.Matrix.ServerName}, nil
+	return &matrixadmin.Client{BaseURL: cfg.Matrix.BaseURL, HostHeader: cfg.Matrix.HostHeader, Token: token, AdminRoomID: cfg.Matrix.AdminRoomID, ServerName: cfg.Matrix.ServerName}, nil
 }
 
 // protectList is who on_dead never touches: the admin token's own user
