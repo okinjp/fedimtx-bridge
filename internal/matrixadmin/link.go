@@ -10,7 +10,9 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"sort"
 	"strings"
+	"time"
 )
 
 // ErrBadCredentials is a refused Matrix password proof. It does not
@@ -110,41 +112,210 @@ func AssociateLine(providerID, userID, sub string) string {
 	return fmt.Sprintf("!admin query oauth associate %s %s --claim sub=%s", providerID, userID, sub)
 }
 
-// UnassociateLine is the admin-room command that deletes every OAuth
-// association of a Matrix account, pending and committed (spec 11).
-// It is the only withdrawal Tuwunel offers; there is no per-provider
-// form, so it also drops associations made through other providers.
-func UnassociateLine(userID string) string {
+// OAuthDeleteLine is the admin-room command that deletes the OAuth
+// sessions of a Matrix account (spec 11). Lab measurement
+// (2026-12-13) showed it does not remove the sub-to-account link
+// itself: the next login with the same upstream account lands on
+// the same Matrix account again. There is no per-provider form, so
+// it also drops sessions made through other providers.
+func OAuthDeleteLine(userID string) string {
 	return fmt.Sprintf("!admin query oauth delete %s --force", userID)
 }
 
-// SendAdminCommand posts one command to the admin room as the admin
-// token's user. Tuwunel executes admin commands from messages in that
-// room; the HTTP answer only says the message was accepted, not that
-// the command succeeded — its reply is another room message. Callers
-// must therefore treat a sent associate as a request, and rely on
-// the downstream login itself to fail visibly if the approval was
-// refused (spec 11).
-func (c *Client) SendAdminCommand(ctx context.Context, command string) error {
+// ErrCommandRefused is the admin bot answering a command with a
+// refusal. The reply text rides along for the operator; it names
+// accounts and providers, never secrets.
+var ErrCommandRefused = errors.New("matrix: admin command refused")
+
+// ErrReplyTimeout is no recognisable reply from the admin bot
+// within the wait. The command may still have taken effect; for
+// associate, sending it again simply overwrites the pending
+// approval, so a retry is harmless (spec 11).
+var ErrReplyTimeout = errors.New("matrix: no reply from the admin room")
+
+// sendAdminCommand posts one command to the admin room as the admin
+// token's user and returns its event ID. Tuwunel executes admin
+// commands from messages in that room; the HTTP answer only says
+// the message was accepted, not that the command succeeded — its
+// reply is another room message, which sendAndWait reads back.
+func (c *Client) sendAdminCommand(ctx context.Context, command string) (string, error) {
 	if c.AdminRoomID == "" {
-		return errors.New("matrix: admin room is not configured")
+		return "", errors.New("matrix: admin room is not configured")
 	}
 	var txn [16]byte
 	if _, err := rand.Read(txn[:]); err != nil {
-		return err
+		return "", err
 	}
 	path := "/_matrix/client/v3/rooms/" + escapeSegment(c.AdminRoomID) +
 		"/send/m.room.message/" + hex.EncodeToString(txn[:])
-	return c.do(ctx, http.MethodPut, path,
-		map[string]string{"msgtype": "m.text", "body": command}, nil)
+	var out struct {
+		EventID string `json:"event_id"`
+	}
+	if err := c.do(ctx, http.MethodPut, path,
+		map[string]string{"msgtype": "m.text", "body": command}, &out); err != nil {
+		return "", err
+	}
+	if out.EventID == "" {
+		return "", errors.New("matrix: admin command send answered without an event_id")
+	}
+	return out.EventID, nil
 }
 
-// Associate pre-approves the link of sub to userID under providerID.
+// adminBotID is the sender Tuwunel answers admin commands as.
+func (c *Client) adminBotID() string {
+	server := c.ServerName
+	if server == "" {
+		if i := strings.LastIndex(c.AdminRoomID, ":"); i >= 0 {
+			server = c.AdminRoomID[i+1:]
+		}
+	}
+	if server == "" {
+		return ""
+	}
+	return "@conduit:" + server
+}
+
+type roomEvent struct {
+	EventID string `json:"event_id"`
+	Sender  string `json:"sender"`
+	Type    string `json:"type"`
+	TS      int64  `json:"origin_server_ts"`
+	Content struct {
+		MsgType string `json:"msgtype"`
+		Body    string `json:"body"`
+	} `json:"content"`
+}
+
+// replyMarkers are wordings only the admin bot's answer to an oauth
+// command carries. A reply naming the target account is preferred;
+// a marker reply naming someone else is held for a short grace in
+// case it belongs to a concurrent command and ours is still coming.
+var replyMarkers = []string{"Pending association", "already has", "shadowed", "Deleted"}
+
+func hasMarker(body string) bool {
+	for _, m := range replyMarkers {
+		if strings.Contains(body, m) {
+			return true
+		}
+	}
+	return false
+}
+
+// sendAndWait sends command and waits for the admin bot's reply,
+// returning its text. match is the account the command names; the
+// reply naming it wins over a concurrent command's reply. Waiting
+// is bounded by ReplyTimeout (default 8s): a refusal the bridge
+// cannot see must never look like success, because the login that
+// follows a refused associate silently creates a new Matrix
+// account instead of landing on the existing one (lab, 2026-12-13).
+func (c *Client) sendAndWait(ctx context.Context, command, match string) (string, error) {
+	eventID, err := c.sendAdminCommand(ctx, command)
+	if err != nil {
+		return "", err
+	}
+	timeout := c.ReplyTimeout
+	if timeout <= 0 {
+		timeout = 8 * time.Second
+	}
+	poll := c.replyPoll
+	if poll <= 0 {
+		poll = 300 * time.Millisecond
+	}
+	grace := c.replyGrace
+	if grace <= 0 {
+		grace = time.Second
+	}
+	bot := c.adminBotID()
+	deadline := time.Now().Add(timeout)
+	var held string
+	var heldSince time.Time
+	for {
+		var out struct {
+			EventsAfter []roomEvent `json:"events_after"`
+		}
+		path := "/_matrix/client/v3/rooms/" + escapeSegment(c.AdminRoomID) +
+			"/context/" + escapeSegment(eventID) + "?limit=20"
+		if err := c.do(ctx, http.MethodGet, path, nil, &out); err != nil {
+			return "", err
+		}
+		// Earliest first, whatever order the server chose.
+		events := out.EventsAfter
+		sort.Slice(events, func(i, j int) bool { return events[i].TS < events[j].TS })
+		for _, ev := range events {
+			if ev.Type != "m.room.message" || ev.EventID == eventID {
+				continue
+			}
+			if bot != "" && ev.Sender != bot {
+				continue
+			}
+			body := strings.TrimSpace(ev.Content.Body)
+			if body == "" || body == command {
+				continue
+			}
+			if match != "" && strings.Contains(body, match) {
+				return body, nil
+			}
+			if held == "" && hasMarker(body) {
+				held, heldSince = body, time.Now()
+			}
+		}
+		if held != "" && time.Since(heldSince) >= grace {
+			return held, nil
+		}
+		if time.Now().After(deadline) {
+			if held != "" {
+				return held, nil
+			}
+			return "", ErrReplyTimeout
+		}
+		select {
+		case <-ctx.Done():
+			return "", ctx.Err()
+		case <-time.After(poll):
+		}
+	}
+}
+
+func refused(reply string) error {
+	if len(reply) > 300 {
+		reply = reply[:300]
+	}
+	return fmt.Errorf("%w: %s", ErrCommandRefused, reply)
+}
+
+// AssociateReply pre-approves the link of sub to userID under
+// providerID and returns the admin bot's reply. Success is only
+// the "Pending association" answer: any other reply — notably the
+// refusal when the account already has a committed OAuth session —
+// is ErrCommandRefused, and no reply is ErrReplyTimeout. Callers
+// must not record the link on either error (spec 11).
+func (c *Client) AssociateReply(ctx context.Context, providerID, userID, sub string) (string, error) {
+	reply, err := c.sendAndWait(ctx, AssociateLine(providerID, userID, sub), userID)
+	if err != nil {
+		return "", err
+	}
+	if !strings.Contains(reply, "Pending association") {
+		return reply, refused(reply)
+	}
+	return reply, nil
+}
+
+// Associate is AssociateReply without the reply text.
 func (c *Client) Associate(ctx context.Context, providerID, userID, sub string) error {
-	return c.SendAdminCommand(ctx, AssociateLine(providerID, userID, sub))
+	_, err := c.AssociateReply(ctx, providerID, userID, sub)
+	return err
 }
 
-// Unassociate deletes every OAuth association of userID.
-func (c *Client) Unassociate(ctx context.Context, userID string) error {
-	return c.SendAdminCommand(ctx, UnassociateLine(userID))
+// OAuthDeleteReply deletes the OAuth sessions of userID and returns
+// the admin bot's reply. It does not unlink the account (see
+// OAuthDeleteLine).
+func (c *Client) OAuthDeleteReply(ctx context.Context, userID string) (string, error) {
+	reply, err := c.sendAndWait(ctx, OAuthDeleteLine(userID), userID)
+	if err != nil {
+		return "", err
+	}
+	if !strings.Contains(reply, "Deleted") {
+		return reply, refused(reply)
+	}
+	return reply, nil
 }

@@ -158,9 +158,11 @@ type MatrixRegistrar interface {
 // registers the downstream association (spec 11). VerifyPassword
 // returns the homeserver's user ID; a refused proof is an error the
 // caller shows as one generic message, never distinguishing unknown
-// account from wrong password. Associate sends the pre-approval to
-// the homeserver; sending is a request, and the downstream login
-// itself is what proves it took.
+// account from wrong password. Associate registers the
+// pre-approval with the homeserver and confirms it was accepted:
+// an error means refused or unconfirmed, and the link must not be
+// recorded — the login after a refused associate would silently
+// create a new Matrix account (spec 11).
 type MatrixLinker interface {
 	VerifyPassword(ctx context.Context, user, password string) (string, error)
 	Associate(ctx context.Context, providerID, userID, sub string) error

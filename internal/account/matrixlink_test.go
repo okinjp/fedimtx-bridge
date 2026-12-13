@@ -2,10 +2,14 @@ package account
 
 import (
 	"errors"
+	"fmt"
+	"strings"
 	"testing"
 
 	"gitlab.com/okin-jp-group/fedimtx-bridge/internal/gate"
 	"gitlab.com/okin-jp-group/fedimtx-bridge/internal/identity"
+	"gitlab.com/okin-jp-group/fedimtx-bridge/internal/matrixadmin"
+	"gitlab.com/okin-jp-group/fedimtx-bridge/internal/oidc"
 )
 
 // Linking an existing Matrix account records its localpart exactly
@@ -55,6 +59,40 @@ func TestRegisterMatrixAssociateFailureLeavesNothing(t *testing.T) {
 		t.Fatal("register succeeded despite failed associate")
 	}
 	if p, _ := e.st.GetPerson(ctx, identity.Sub(e.subKey, "mi.example", "1")); p != nil {
+		t.Errorf("person left behind: %+v", p)
+	}
+	if a, _ := e.st.GetAccount(ctx, "mi.example", "1", false); a != nil {
+		t.Errorf("account left behind: %+v", a)
+	}
+}
+
+// The lab case (2026-12-13): the homeserver refuses the associate
+// because the account already has a committed OAuth session. The
+// refusal reaches the person as its own message and records
+// nothing — proceeding would land the login on a new Matrix
+// account while the bridge believed it linked the existing one.
+func TestRegisterMatrixAssociateRefusalLeavesNothing(t *testing.T) {
+	e := newEnv(t, gate.Config{})
+	sub := identity.Sub(e.subKey, "mi.example", "1")
+	if p, _ := e.st.GetPerson(ctx, sub); p != nil {
+		t.Fatalf("precondition: person already exists: %+v", p)
+	}
+	called := false
+	_, err := e.svc.RegisterMatrix(ctx, target("mi.example"), "miauth",
+		id("mi.example", "1", "okin", "tok1"), "@existing:fediu.casa",
+		func(string) error {
+			called = true
+			return fmt.Errorf("%w: @existing:fediu.casa already has 1 committed OAuth session(s)",
+				matrixadmin.ErrCommandRefused)
+		})
+	if !called {
+		t.Fatal("precondition: associate was not attempted")
+	}
+	var ue *oidc.UserError
+	if !errors.As(err, &ue) || !strings.Contains(ue.Msg, "既に別の連携") {
+		t.Fatalf("err %v, want the already-linked user message", err)
+	}
+	if p, _ := e.st.GetPerson(ctx, sub); p != nil {
 		t.Errorf("person left behind: %+v", p)
 	}
 	if a, _ := e.st.GetAccount(ctx, "mi.example", "1", false); a != nil {

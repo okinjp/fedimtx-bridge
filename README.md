@@ -16,7 +16,7 @@ fedimtx-bridge check -config config.toml
 fedimtx-bridge serve -config config.toml   # DB モードでは起動時にマイグレーションと生存確認が始まる
 fedimtx-bridge whois -config config.toml @user@host   # sub と associate 文(DB モード)
 fedimtx-bridge associate -config config.toml @user@host @existing:server  # 初回ログイン前の事前割り当て(-send で管理部屋へ)
-fedimtx-bridge unassociate -config config.toml @existing:server  # OAuth 紐付けの解除文(-send で管理部屋へ)
+fedimtx-bridge oauth-delete -config config.toml @existing:server  # OAuth セッションの削除文(-send で管理部屋へ。紐付け自体は残る)
 fedimtx-bridge held -config config.toml list         # 保留ホストの一覧と承認(held approve <host>)
 fedimtx-bridge revoke-sessions -config config.toml @user@host  # ブリッジセッションを無効化
 ```

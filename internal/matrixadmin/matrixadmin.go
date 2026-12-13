@@ -26,9 +26,20 @@ type Client struct {
 	BaseURL string // no trailing slash
 	Token   string
 	// AdminRoomID is the Tuwunel admin room associate commands are
-	// sent to (spec 11). Empty disables Associate/Unassociate.
+	// sent to (spec 11). Empty disables Associate/OAuthDelete.
 	AdminRoomID string
-	HTTP        *http.Client // nil means a default with a 15s timeout
+	// ServerName is the homeserver's server name, used to recognise
+	// the admin bot's replies (@conduit:<server_name>) when waiting
+	// for a command's outcome (spec 11). Empty falls back to the
+	// server part of AdminRoomID.
+	ServerName string
+	// ReplyTimeout bounds how long Associate/OAuthDelete wait for
+	// the admin bot's reply. Zero means 8 seconds.
+	ReplyTimeout time.Duration
+	HTTP         *http.Client // nil means a default with a 15s timeout
+
+	replyPoll  time.Duration // zero means 300ms; tests shorten it
+	replyGrace time.Duration // zero means 1s; tests shorten it
 }
 
 // StatusError is a non-2xx answer. Code is the Matrix errcode when the

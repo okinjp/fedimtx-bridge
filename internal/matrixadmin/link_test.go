@@ -6,6 +6,7 @@ import (
 	"net/http"
 	"strings"
 	"testing"
+	"time"
 )
 
 // The password proof logs in and immediately logs that device out:
@@ -64,36 +65,141 @@ func TestVerifyPasswordRefusedIsGeneric(t *testing.T) {
 	}
 }
 
-func TestAssociateSendsAdminRoomCommand(t *testing.T) {
+// adminRoom is a fake homeserver whose admin bot answers the last
+// command with replyFor(command). Sends and context reads are both
+// recorded in got, in order.
+func adminRoom(t *testing.T, replyFor func(command string) string) (*Client, *[]seen) {
+	t.Helper()
+	last := ""
 	c, got := server(t, func(w http.ResponseWriter, r *http.Request, s *seen) {
-		json.NewEncoder(w).Encode(map[string]string{"event_id": "$ev"})
+		switch {
+		case r.Method == http.MethodPut:
+			last, _ = s.body["body"].(string)
+			json.NewEncoder(w).Encode(map[string]string{"event_id": "$cmd"})
+		case strings.Contains(r.URL.Path, "/context/"):
+			reply := replyFor(last)
+			var after []any
+			if reply != "" {
+				after = append(after, map[string]any{
+					"event_id": "$reply", "sender": "@conduit:fediu.casa",
+					"type": "m.room.message", "origin_server_ts": 2,
+					"content": map[string]string{"msgtype": "m.text", "body": reply},
+				})
+			}
+			json.NewEncoder(w).Encode(map[string]any{"events_after": after})
+		default:
+			t.Errorf("unexpected %s %s", r.Method, r.URL.Path)
+		}
 	})
 	c.AdminRoomID = "!adminroom:fediu.casa"
+	c.ServerName = "fediu.casa"
+	c.replyPoll = time.Millisecond
+	c.replyGrace = time.Millisecond
+	return c, got
+}
+
+func sends(got []seen) []seen {
+	var out []seen
+	for _, r := range got {
+		if r.method == http.MethodPut {
+			out = append(out, r)
+		}
+	}
+	return out
+}
+
+func TestAssociateSendsAdminRoomCommand(t *testing.T) {
+	c, got := adminRoom(t, func(command string) string {
+		if strings.Contains(command, "oauth delete") {
+			return "Deleted 1 OAuth session(s) for @existing:fediu.casa."
+		}
+		return "Pending association added for @existing:fediu.casa on provider fedi-bridge."
+	})
 	if err := c.Associate(ctx, "fedi-bridge", "@existing:fediu.casa", "sub-abc"); err != nil {
 		t.Fatal(err)
 	}
-	if err := c.Unassociate(ctx, "@existing:fediu.casa"); err != nil {
+	reply, err := c.OAuthDeleteReply(ctx, "@existing:fediu.casa")
+	if err != nil {
 		t.Fatal(err)
 	}
-	if len(*got) != 2 {
-		t.Fatalf("requests %v", *got)
+	if !strings.Contains(reply, "Deleted 1") {
+		t.Errorf("delete reply %q", reply)
+	}
+	put := sends(*got)
+	if len(put) != 2 {
+		t.Fatalf("sends %v", put)
 	}
 	for i, want := range []string{
 		"!admin query oauth associate fedi-bridge @existing:fediu.casa --claim sub=sub-abc",
 		"!admin query oauth delete @existing:fediu.casa --force",
 	} {
-		r := (*got)[i]
-		if r.method != "PUT" || !strings.HasPrefix(r.path,
+		r := put[i]
+		if !strings.HasPrefix(r.path,
 			"/_matrix/client/v3/rooms/%21adminroom%3Afediu.casa/send/m.room.message/") {
-			t.Errorf("request %d: %s %s", i, r.method, r.path)
+			t.Errorf("send %d: %s", i, r.path)
 		}
 		if r.auth != "Bearer "+"admin"+"-token" || r.body["body"] != want || r.body["msgtype"] != "m.text" {
-			t.Errorf("request %d: %+v", i, r)
+			t.Errorf("send %d: %+v", i, r)
 		}
 	}
 	// The two sends must not share a transaction ID.
-	if (*got)[0].path == (*got)[1].path {
-		t.Errorf("same transaction path twice: %s", (*got)[0].path)
+	if put[0].path == put[1].path {
+		t.Errorf("same transaction path twice: %s", put[0].path)
+	}
+}
+
+// The lab case (2026-12-13): the account already has a committed
+// OAuth session, Tuwunel refuses the associate in the admin room,
+// and the bridge must surface that refusal instead of proceeding
+// to a login that silently creates a new Matrix account.
+func TestAssociateRefusalIsAnError(t *testing.T) {
+	c, _ := adminRoom(t, func(string) string {
+		return "@existing:fediu.casa already has 1 committed OAuth session(s); " +
+			"the pending claim would be shadowed at login."
+	})
+	reply, err := c.AssociateReply(ctx, "fedi-bridge", "@existing:fediu.casa", "sub-abc")
+	if !errors.Is(err, ErrCommandRefused) {
+		t.Fatalf("err %v, want ErrCommandRefused", err)
+	}
+	if !strings.Contains(reply, "already has") {
+		t.Errorf("reply %q", reply)
+	}
+}
+
+// No reply within the wait is an error, never success: the command
+// may or may not have taken effect, and only a retry (which
+// overwrites the pending approval) can settle it.
+func TestAssociateReplyTimeoutIsAnError(t *testing.T) {
+	c, _ := adminRoom(t, func(string) string { return "" })
+	c.ReplyTimeout = 20 * time.Millisecond
+	if _, err := c.AssociateReply(ctx, "fedi-bridge", "@existing:fediu.casa", "sub-abc"); !errors.Is(err, ErrReplyTimeout) {
+		t.Fatalf("err %v, want ErrReplyTimeout", err)
+	}
+}
+
+// A message from someone other than the admin bot is not the
+// command's answer, even if it carries the success wording.
+func TestAssociateIgnoresNonBotReply(t *testing.T) {
+	c, _ := server(t, func(w http.ResponseWriter, r *http.Request, s *seen) {
+		if r.Method == http.MethodPut {
+			json.NewEncoder(w).Encode(map[string]string{"event_id": "$cmd"})
+			return
+		}
+		json.NewEncoder(w).Encode(map[string]any{"events_after": []any{
+			map[string]any{
+				"event_id": "$other", "sender": "@someone:fediu.casa",
+				"type": "m.room.message", "origin_server_ts": 2,
+				"content": map[string]string{"msgtype": "m.text",
+					"body": "Pending association added for @existing:fediu.casa."},
+			},
+		}})
+	})
+	c.AdminRoomID = "!adminroom:fediu.casa"
+	c.ServerName = "fediu.casa"
+	c.replyPoll = time.Millisecond
+	c.ReplyTimeout = 20 * time.Millisecond
+	if err := c.Associate(ctx, "fedi-bridge", "@existing:fediu.casa", "sub-abc"); !errors.Is(err, ErrReplyTimeout) {
+		t.Fatalf("err %v, want ErrReplyTimeout", err)
 	}
 }
 

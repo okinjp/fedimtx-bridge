@@ -169,9 +169,9 @@ func TestAdminRevokeSessions(t *testing.T) {
 	}
 }
 
-func TestUnassociatePrintsLine(t *testing.T) {
+func TestOAuthDeletePrintsLine(t *testing.T) {
 	out, err := capture(t, func() error {
-		return unassociateCmd([]string{"@existing:fediu.casa"})
+		return oauthDeleteCmd([]string{"@existing:fediu.casa"})
 	})
 	if err != nil {
 		t.Fatal(err)
@@ -179,8 +179,11 @@ func TestUnassociatePrintsLine(t *testing.T) {
 	if !strings.Contains(out, "!admin query oauth delete @existing:fediu.casa --force") {
 		t.Errorf("output %q", out)
 	}
-	if err := unassociateCmd([]string{"existing"}); err == nil {
-		t.Error("unassociate accepted a non-Matrix ID")
+	if !strings.Contains(out, "does not unlink") {
+		t.Errorf("output %q lacks the does-not-unlink note", out)
+	}
+	if err := oauthDeleteCmd([]string{"existing"}); err == nil {
+		t.Error("oauth-delete accepted a non-Matrix ID")
 	}
 	if err := associateCmd([]string{"@okin@mi.example"}); err == nil {
 		t.Error("associate accepted a missing Matrix ID")

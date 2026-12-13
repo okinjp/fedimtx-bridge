@@ -7,6 +7,7 @@ import (
 	"strings"
 
 	"gitlab.com/okin-jp-group/fedimtx-bridge/internal/identity"
+	"gitlab.com/okin-jp-group/fedimtx-bridge/internal/matrixadmin"
 	"gitlab.com/okin-jp-group/fedimtx-bridge/internal/oidc"
 	"gitlab.com/okin-jp-group/fedimtx-bridge/internal/store"
 )
@@ -24,13 +25,15 @@ import (
 // account moving in is indistinguishable from a legitimate one.
 // Server policy and the unlink cooldown do apply.
 //
-// associate registers the downstream pre-approval for sub. It runs
-// before the person is created: if it fails, nothing is recorded and
-// the person can retry, while creating first and failing after would
-// leave a person whose next login silently grows a second Matrix
-// account. An approval left behind by a creation that then fails is
-// harmless: it names a sub only this bridge can issue, and it lapses
-// within a day.
+// associate registers the downstream pre-approval for sub and
+// confirms the homeserver accepted it (the admin room's reply). It
+// runs before the person is created: if it fails or is refused —
+// the account already has a committed OAuth session — nothing is
+// recorded and the person can retry or decline, while creating
+// first and failing after would leave a person whose next login
+// silently grows a second Matrix account. An approval left behind
+// by a creation that then fails is harmless: it names a sub only
+// this bridge can issue, and it lapses within a day.
 func (s *Service) RegisterMatrix(ctx context.Context, t oidc.Target, method string, id identity.Identity, matrixUserID string, associate func(sub string) error) (oidc.AuthResult, error) {
 	if err := s.Gate.HostAllowed(id.Host); err != nil {
 		return oidc.AuthResult{}, err
@@ -70,6 +73,10 @@ func (s *Service) RegisterMatrix(ctx context.Context, t oidc.Target, method stri
 	if associate != nil {
 		if err := associate(sub); err != nil {
 			slog.Warn("associate for existing Matrix account failed", "user", matrixUserID, "err", err)
+			if errors.Is(err, matrixadmin.ErrCommandRefused) {
+				_ = s.Store.Audit(ctx, "matrix_link_refused", "", id.Acct(), matrixUserID)
+				return oidc.AuthResult{}, &oidc.UserError{Msg: "紐付けできませんでした。既に別の連携がある可能性があります。"}
+			}
 			_ = s.Store.Audit(ctx, "matrix_link_failed", "", id.Acct(), err.Error())
 			return oidc.AuthResult{}, &oidc.UserError{Msg: "紐付けを登録できませんでした。少し時間をおいて、もう一度お試しください。"}
 		}

@@ -14,14 +14,16 @@ import (
 	"gitlab.com/okin-jp-group/fedimtx-bridge/internal/resolve"
 )
 
-// Pre-assignment and withdrawal of the downstream association
-// (spec 11), for the cases the self-service link does not cover.
-// Neither command touches the bridge database: associate computes
-// the sub from the upstream account's internal ID, which is the sub
-// that account's first login will present, so the approval can be
-// registered before the person exists here. Both print the
-// admin-room line by default; -send posts it to the configured
-// admin room instead.
+// Pre-assignment of the downstream association and deletion of
+// its OAuth sessions (spec 11), for the cases the self-service
+// link does not cover. Neither command touches the bridge
+// database: associate computes the sub from the upstream
+// account's internal ID, which is the sub that account's first
+// login will present, so the approval can be registered before
+// the person exists here. Both print the admin-room line by
+// default; -send posts it to the configured admin room, waits
+// for the admin bot's reply and shows it, so a refusal is
+// visible instead of silent.
 
 // associateCmd prints (or sends) the associate line for an upstream
 // account that has not logged in yet.
@@ -86,21 +88,26 @@ func associateCmd(args []string) error {
 	if mc == nil || mc.AdminRoomID == "" {
 		return errors.New("-send needs matrix.base_url, matrix.admin_token_file and matrix.admin_room_id")
 	}
-	if err := mc.SendAdminCommand(context.Background(), line); err != nil {
+	reply, err := mc.AssociateReply(context.Background(), *clientID, target, sub)
+	if reply != "" {
+		fmt.Printf("reply: %s\n", reply)
+	}
+	if err != nil {
 		return err
 	}
-	fmt.Printf("sent to the admin room: %s\n", line)
-	fmt.Println("note: the approval lasts 24 hours and is consumed by the first login; check the admin room for Tuwunel's reply")
+	fmt.Println("note: the approval lasts 24 hours and is consumed by the first login; run it again if it lapses")
 	return nil
 }
 
-// unassociateCmd prints (or sends) the line that deletes every OAuth
-// association of a Matrix account. There is no per-provider form:
-// this also drops associations made through other providers, and a
-// committed association's next login creates a new Matrix account
-// unless the person is re-associated first.
-func unassociateCmd(args []string) error {
-	fs := flag.NewFlagSet("unassociate", flag.ExitOnError)
+// oauthDeleteCmd prints (or sends) the line that deletes the OAuth
+// sessions of a Matrix account. It does not unlink the account:
+// measured in the lab (2026-12-13), the next login with the same
+// upstream account lands on the same Matrix account, so there is
+// currently no way to remove the link itself. There is no
+// per-provider form either; sessions made through other providers
+// are deleted too. The old name unassociate remains as an alias.
+func oauthDeleteCmd(args []string) error {
+	fs := flag.NewFlagSet("oauth-delete", flag.ExitOnError)
 	configPath := fs.String("config", "/etc/fedimtx-bridge/config.toml", "configuration file")
 	send := fs.Bool("send", false, "send the line to the configured admin room instead of printing it")
 	var positional []string
@@ -114,16 +121,17 @@ func unassociateCmd(args []string) error {
 		}
 	}
 	if len(positional) != 1 {
-		return errors.New("usage: fedimtx-bridge unassociate [-config path] [-send] @user:server")
+		return errors.New("usage: fedimtx-bridge oauth-delete [-config path] [-send] @user:server")
 	}
 	target := positional[0]
 	if !config.ValidMatrixUserID(target) {
 		return fmt.Errorf("%q is not a Matrix user ID (@localpart:server)", target)
 	}
-	line := matrixadmin.UnassociateLine(target)
+	line := matrixadmin.OAuthDeleteLine(target)
+	note := "note: this deletes the account's OAuth sessions (including other providers'); it does not unlink the account — the next login lands on the same account"
 	if !*send {
-		fmt.Printf("unassociate: %s\n", line)
-		fmt.Println("note: this deletes every OAuth association of the account, including other providers'")
+		fmt.Printf("oauth-delete: %s\n", line)
+		fmt.Println(note)
 		return nil
 	}
 	cfg, err := config.Load(*configPath)
@@ -137,10 +145,13 @@ func unassociateCmd(args []string) error {
 	if mc == nil || mc.AdminRoomID == "" {
 		return errors.New("-send needs matrix.base_url, matrix.admin_token_file and matrix.admin_room_id")
 	}
-	if err := mc.SendAdminCommand(context.Background(), line); err != nil {
+	reply, err := mc.OAuthDeleteReply(context.Background(), target)
+	if reply != "" {
+		fmt.Printf("reply: %s\n", reply)
+	}
+	if err != nil {
 		return err
 	}
-	fmt.Printf("sent to the admin room: %s\n", line)
-	fmt.Println("note: this deletes every OAuth association of the account, including other providers'; check the admin room for Tuwunel's reply")
+	fmt.Println(note)
 	return nil
 }
