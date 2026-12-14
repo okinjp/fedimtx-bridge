@@ -62,7 +62,7 @@ func (e *guardEnv) resolve(t *testing.T, input string) error {
 func TestCachedLoginTakesNoBudget(t *testing.T) {
 	e := newGuardEnv(t)
 	e.r.Budget = budget.New(1, 1)
-	if err := e.resolve(t, "@okin@mi.example"); err != nil {
+	if err := e.resolve(t, "@alice@mi.example"); err != nil {
 		t.Fatal(err)
 	}
 	if n := e.lookup.Load(); n != 1 {
@@ -77,7 +77,7 @@ func TestCachedLoginTakesNoBudget(t *testing.T) {
 	if _, err := e.r.Budget.Acquire("mi.example"); !errors.Is(err, budget.ErrBusy) {
 		t.Fatalf("precondition: budget not full: %v", err)
 	}
-	if err := e.resolve(t, "@okin@mi.example"); err != nil {
+	if err := e.resolve(t, "@alice@mi.example"); err != nil {
 		t.Fatalf("cached acct login refused: %v", err)
 	}
 	if err := e.resolve(t, "mi.example"); err != nil {
@@ -107,9 +107,9 @@ func TestWebFingerSingleflight(t *testing.T) {
 		go func() {
 			defer wg.Done()
 			// Case differs: acct matching folds case, so is one flight.
-			user := "okin"
+			user := "alice"
 			if i%2 == 1 {
-				user = "Okin"
+				user = "Alice"
 			}
 			_, errs[i] = e.r.LookupAccountHost(context.Background(), user, "mi.example")
 		}()
@@ -139,7 +139,7 @@ func TestWebFingerCachePolicy(t *testing.T) {
 			return "", fmt.Errorf("%w: status 404", fediprobe.ErrAccountHostUnknown)
 		}
 		for range 2 {
-			if err := e.resolve(t, "@okin@mi.example"); err != nil {
+			if err := e.resolve(t, "@alice@mi.example"); err != nil {
 				t.Fatal(err)
 			}
 		}
@@ -153,7 +153,7 @@ func TestWebFingerCachePolicy(t *testing.T) {
 			return "", fmt.Errorf("%w: status 503", fediprobe.ErrAccountHostTemporary)
 		}
 		for range 2 {
-			if err := e.resolve(t, "@okin@mi.example"); err != nil {
+			if err := e.resolve(t, "@alice@mi.example"); err != nil {
 				t.Fatal(err)
 			}
 		}
@@ -163,11 +163,11 @@ func TestWebFingerCachePolicy(t *testing.T) {
 	})
 	t.Run("expires after the TTL", func(t *testing.T) {
 		e := newGuardEnv(t)
-		if err := e.resolve(t, "@okin@mi.example"); err != nil {
+		if err := e.resolve(t, "@alice@mi.example"); err != nil {
 			t.Fatal(err)
 		}
 		e.now = e.now.Add(DefaultWebFingerTTL + time.Second)
-		if err := e.resolve(t, "@okin@mi.example"); err != nil {
+		if err := e.resolve(t, "@alice@mi.example"); err != nil {
 			t.Fatal(err)
 		}
 		if n := e.lookup.Load(); n != 2 {
@@ -192,7 +192,7 @@ func TestColdHostRefusedWhenBudgetFull(t *testing.T) {
 	if rec, _ := e.store.Get(context.Background(), "cold.example"); rec != nil {
 		t.Fatalf("probe ran despite refusal: %+v", rec)
 	}
-	if err := e.resolve(t, "@okin@cold.example"); !errors.Is(err, budget.ErrBusy) {
+	if err := e.resolve(t, "@alice@cold.example"); !errors.Is(err, budget.ErrBusy) {
 		t.Fatalf("cold acct: %v", err)
 	}
 	if n := e.lookup.Load(); n != 0 {

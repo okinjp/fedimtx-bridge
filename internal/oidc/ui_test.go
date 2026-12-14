@@ -27,7 +27,7 @@ func TestLoginPageUI(t *testing.T) {
 	}
 	s := string(body)
 	for _, want := range []string{
-		"戻り先: fediu.casa",
+		"戻り先: example.org",
 		"MisskeyとMastodon、そして互換APIのあるサーバーに対応しています。",
 		`<a href="https://operator.example.invalid/about" rel="noreferrer">運用者情報</a>`,
 		"prefers-color-scheme:dark",
@@ -73,12 +73,12 @@ func TestNoOperatorLinkWhenUnset(t *testing.T) {
 func TestAccountPageWording(t *testing.T) {
 	e := newEnv(t)
 	fa := &fakeAuth{accts: []AccountInfo{
-		{Host: "mi.example", ID: "9x", Acct: "okin@mi.example", Software: "misskey", Primary: true},
+		{Host: "mi.example", ID: "9x", Acct: "alice@mi.example", Software: "misskey", Primary: true},
 	}}
 	e.p.Auth, e.p.Accounts, e.p.Session = fa, fa, true
 	e.p.OperatorURL = "https://operator.example.invalid/"
 	e.up.id.Token = "upstream-token"
-	e.login("@okin@mi.example")
+	e.login("@alice@mi.example")
 	resp, err := e.c.Get(e.srv.URL + "/account")
 	if err != nil {
 		t.Fatal(err)

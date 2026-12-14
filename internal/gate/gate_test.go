@@ -22,8 +22,8 @@ func TestPolicy(t *testing.T) {
 			t.Errorf("open %s: want %v", h, ok)
 		}
 	}
-	g = New(Config{Allowlist: true, Allow: []string{"mi.okin-jp.net", "*.casa"}, Deny: []string{"evil.casa"}})
-	for h, ok := range map[string]bool{"mi.okin-jp.net": true, "a.casa": true, "evil.casa": false, "other.example": false} {
+	g = New(Config{Allowlist: true, Allow: []string{"mi.example.org", "*.casa"}, Deny: []string{"evil.casa"}})
+	for h, ok := range map[string]bool{"mi.example.org": true, "a.casa": true, "evil.casa": false, "other.example": false} {
 		if (g.HostAllowed(h) == nil) != ok {
 			t.Errorf("allowlist %s: want %v", h, ok)
 		}

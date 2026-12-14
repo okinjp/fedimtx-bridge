@@ -478,7 +478,7 @@ func (s *Store) GetAccount(ctx context.Context, host, id string, withToken bool)
 }
 
 // AccountByAcct returns the account known under acct, or nil. Letter case
-// is folded: acct is an identity, and "Okin@host" and "okin@host" must not
+// is folded: acct is an identity, and "Alice@host" and "alice@host" must not
 // become two people (spec 4). The stored form keeps the upstream's case.
 func (s *Store) AccountByAcct(ctx context.Context, acct string) (*Account, error) {
 	row := s.db.QueryRowContext(ctx, s.q(`SELECT `+accountCols+`

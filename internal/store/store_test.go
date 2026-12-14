@@ -37,12 +37,12 @@ func acct(host, id, user, token string) Account {
 
 func TestCreateAndReadBack(t *testing.T) {
 	s := testStore(t)
-	p := Person{Sub: "sub1", Localpart: "okin=mi.example"}
-	if _, err := s.CreatePerson(ctx, p, acct("mi.example", "1", "okin", "tok-secret")); err != nil {
+	p := Person{Sub: "sub1", Localpart: "alice=mi.example"}
+	if _, err := s.CreatePerson(ctx, p, acct("mi.example", "1", "alice", "tok-secret")); err != nil {
 		t.Fatal(err)
 	}
 	got, err := s.GetPerson(ctx, "sub1")
-	if err != nil || got == nil || got.Localpart != "okin=mi.example" || got.PrimaryID != "1" || got.State != "active" {
+	if err != nil || got == nil || got.Localpart != "alice=mi.example" || got.PrimaryID != "1" || got.State != "active" {
 		t.Fatalf("person: %+v %v", got, err)
 	}
 	a, err := s.GetAccount(ctx, "mi.example", "1", false)
@@ -308,7 +308,7 @@ func TestPostgres(t *testing.T) {
 		t.Fatal(err)
 	}
 	// Localpart collision suffix and acct case folding hold on postgres too.
-	lp, err := s.CreatePerson(ctx, Person{Sub: "p1", Localpart: "a_b=h"}, acct("h", "1", "Okin", "t1"))
+	lp, err := s.CreatePerson(ctx, Person{Sub: "p1", Localpart: "a_b=h"}, acct("h", "1", "Alice", "t1"))
 	if err != nil || lp != "a_b=h" {
 		t.Fatalf("pg first: %q %v", lp, err)
 	}
@@ -317,7 +317,7 @@ func TestPostgres(t *testing.T) {
 		t.Fatalf("pg collision: %q %v", lp, err)
 	}
 	if _, err := s.CreatePerson(ctx, Person{Sub: "p3", Localpart: "z=h"},
-		acct("h", "99", "okin", "tx")); !errors.Is(err, ErrAcctConflict) {
+		acct("h", "99", "alice", "tx")); !errors.Is(err, ErrAcctConflict) {
 		t.Errorf("pg case-variant acct: %v", err)
 	}
 	// Reopen: migration is idempotent.
@@ -330,13 +330,13 @@ func TestPostgres(t *testing.T) {
 
 func TestMatrixStateAndFoldLookup(t *testing.T) {
 	s := testStore(t)
-	if _, err := s.CreatePerson(ctx, Person{Sub: "s1", Localpart: "okin=mi.example"},
-		acct("mi.example", "1", "Okin", "t1")); err != nil {
+	if _, err := s.CreatePerson(ctx, Person{Sub: "s1", Localpart: "alice=mi.example"},
+		acct("mi.example", "1", "Alice", "t1")); err != nil {
 		t.Fatal(err)
 	}
 	// Admin CLI lookup ignores case; the stored acct keeps its form.
-	a, err := s.AccountByAcctFold(ctx, "okin@MI.EXAMPLE")
-	if err != nil || a == nil || a.Acct != "Okin@mi.example" {
+	a, err := s.AccountByAcctFold(ctx, "alice@MI.EXAMPLE")
+	if err != nil || a == nil || a.Acct != "Alice@mi.example" {
 		t.Fatalf("fold lookup %+v %v", a, err)
 	}
 	if err := s.SetMatrixLocked(ctx, "s1", true); err != nil {
@@ -350,11 +350,11 @@ func TestMatrixStateAndFoldLookup(t *testing.T) {
 		t.Fatalf("matrix state %+v", p)
 	}
 	// Changing the target account clears the old account's record.
-	if err := s.SetMatrixUserID(ctx, "s1", "@existing:fediu.casa"); err != nil {
+	if err := s.SetMatrixUserID(ctx, "s1", "@existing:example.org"); err != nil {
 		t.Fatal(err)
 	}
 	p, _ = s.GetPerson(ctx, "s1")
-	if p.MatrixUserID != "@existing:fediu.casa" || p.MatrixLocked || !p.MatrixLogoutAt.IsZero() {
+	if p.MatrixUserID != "@existing:example.org" || p.MatrixLocked || !p.MatrixLogoutAt.IsZero() {
 		t.Fatalf("after set-matrix-user %+v", p)
 	}
 	persons, err := s.ListPersons(ctx)
@@ -473,8 +473,8 @@ func TestLocalpartCollisionSuffix(t *testing.T) {
 // internal ID is a conflict, while the same account may change its case.
 func TestAcctCaseFold(t *testing.T) {
 	s := testStore(t)
-	if _, err := s.CreatePerson(ctx, Person{Sub: "s1", Localpart: "okin=mi.example"},
-		acct("mi.example", "1", "Okin", "t1")); err != nil {
+	if _, err := s.CreatePerson(ctx, Person{Sub: "s1", Localpart: "alice=mi.example"},
+		acct("mi.example", "1", "Alice", "t1")); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := s.CreatePerson(ctx, Person{Sub: "s2", Localpart: "other=h"},
@@ -482,31 +482,31 @@ func TestAcctCaseFold(t *testing.T) {
 		t.Fatal(err)
 	}
 	// Lookup folds; the stored form keeps the upstream's case.
-	got, err := s.AccountByAcct(ctx, "OKIN@MI.EXAMPLE")
-	if err != nil || got == nil || got.ID != "1" || got.Acct != "Okin@mi.example" {
+	got, err := s.AccountByAcct(ctx, "ALICE@MI.EXAMPLE")
+	if err != nil || got == nil || got.ID != "1" || got.Acct != "Alice@mi.example" {
 		t.Fatalf("fold lookup: %+v %v", got, err)
 	}
 	// Same acct in another case, different internal ID: conflict, both
 	// when linking and when creating.
-	if _, err := s.LinkAccount(ctx, "s2", acct("mi.example", "99", "okin", "tx")); !errors.Is(err, ErrAcctConflict) {
+	if _, err := s.LinkAccount(ctx, "s2", acct("mi.example", "99", "alice", "tx")); !errors.Is(err, ErrAcctConflict) {
 		t.Errorf("link case-variant acct: %v", err)
 	}
-	if _, err := s.CreatePerson(ctx, Person{Sub: "s3", Localpart: "okin2=mi.example"},
-		acct("mi.example", "99", "OKIN", "tx")); !errors.Is(err, ErrAcctConflict) {
+	if _, err := s.CreatePerson(ctx, Person{Sub: "s3", Localpart: "alice2=mi.example"},
+		acct("mi.example", "99", "ALICE", "tx")); !errors.Is(err, ErrAcctConflict) {
 		t.Errorf("create case-variant acct: %v", err)
 	}
 	// The unique index itself refuses a case-variant duplicate.
 	if _, err := s.db.Exec(`INSERT INTO upstream_accounts
 		(host, upstream_id, person_sub, acct, username, software, method, profile, created_at)
-		VALUES ('mi.example', '77', 's2', 'okin@mi.example', 'okin', 'misskey', 'miauth', '{}', 0)`); err == nil {
+		VALUES ('mi.example', '77', 's2', 'alice@mi.example', 'okin', 'misskey', 'miauth', '{}', 0)`); err == nil {
 		t.Error("case-variant acct insert accepted; lower(acct) unique index missing")
 	}
 	// The same account logging in with changed case refreshes in place.
-	if _, err := s.RefreshLogin(ctx, acct("mi.example", "1", "okin", "t1b")); err != nil {
+	if _, err := s.RefreshLogin(ctx, acct("mi.example", "1", "alice", "t1b")); err != nil {
 		t.Fatalf("refresh with changed case: %v", err)
 	}
-	got, _ = s.AccountByAcct(ctx, "Okin@mi.example")
-	if got == nil || got.Acct != "okin@mi.example" || got.ID != "1" {
+	got, _ = s.AccountByAcct(ctx, "Alice@mi.example")
+	if got == nil || got.Acct != "alice@mi.example" || got.ID != "1" {
 		t.Errorf("after case change: %+v", got)
 	}
 }
@@ -521,8 +521,8 @@ func TestMigrateV3DuplicatesRefused(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := s.CreatePerson(ctx, Person{Sub: "s1", Localpart: "okin=mi.example"},
-		acct("mi.example", "1", "Okin", "t1")); err != nil {
+	if _, err := s.CreatePerson(ctx, Person{Sub: "s1", Localpart: "alice=mi.example"},
+		acct("mi.example", "1", "Alice", "t1")); err != nil {
 		t.Fatal(err)
 	}
 	// Roll back to the v2 shape, then plant the duplicates v2 allowed:
@@ -535,10 +535,10 @@ func TestMigrateV3DuplicatesRefused(t *testing.T) {
 		`DROP TABLE unlinked_accounts`,
 		`CREATE UNIQUE INDEX upstream_accounts_acct ON upstream_accounts(acct)`,
 		`INSERT INTO persons (sub, created_at, state, localpart, primary_host, primary_id)
-			VALUES ('s2', 0, 'active', 'okin=mi.example', 'mi.example', '99')`,
+			VALUES ('s2', 0, 'active', 'alice=mi.example', 'mi.example', '99')`,
 		`INSERT INTO upstream_accounts
 			(host, upstream_id, person_sub, acct, username, software, method, profile, created_at)
-			VALUES ('mi.example', '99', 's2', 'okin@mi.example', 'okin', 'misskey', 'miauth', '{}', 0)`,
+			VALUES ('mi.example', '99', 's2', 'alice@mi.example', 'okin', 'misskey', 'miauth', '{}', 0)`,
 		`UPDATE schema_meta SET version = 2`,
 	} {
 		if _, err := s.db.Exec(q); err != nil {
@@ -548,8 +548,8 @@ func TestMigrateV3DuplicatesRefused(t *testing.T) {
 	s.Close()
 
 	if _, err := OpenSQLite(ctx, path, key); err == nil ||
-		!strings.Contains(err.Error(), "okin@mi.example") ||
-		!strings.Contains(err.Error(), "okin=mi.example") {
+		!strings.Contains(err.Error(), "alice@mi.example") ||
+		!strings.Contains(err.Error(), "alice=mi.example") {
 		t.Fatalf("duplicate migration: %v", err)
 	}
 	// Nothing changed: version is still 2 and both rows remain.
@@ -583,7 +583,7 @@ func TestMigrateV3DuplicatesRefused(t *testing.T) {
 	if err := s.db.QueryRow(`SELECT version FROM schema_meta`).Scan(&v); err != nil || v != schemaVersion {
 		t.Errorf("schema version %d %v", v, err)
 	}
-	if p, _ := s.GetPerson(ctx, "s1"); p == nil || p.Localpart != "okin=mi.example" {
+	if p, _ := s.GetPerson(ctx, "s1"); p == nil || p.Localpart != "alice=mi.example" {
 		t.Errorf("surviving person: %+v", p)
 	}
 }

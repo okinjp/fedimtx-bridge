@@ -27,7 +27,7 @@ created = 2027-01-01T00:00:00Z
 [[clients]]
 id = "fedi-bridge"
 secret_file = "x"
-redirect_uris = ["https://fediu.casa/_tuwunel/sso/callback/fedi-bridge"]
+redirect_uris = ["https://example.org/_tuwunel/sso/callback/fedi-bridge"]
 `
 
 func TestExampleLoads(t *testing.T) {
@@ -62,7 +62,7 @@ func TestRejects(t *testing.T) {
 		"operator userinfo": strings.Replace(base, "[server]", "[server]\noperator_url = \"https://user@example.invalid/\"", 1),
 		"operator fragment": strings.Replace(base, "[server]", "[server]\noperator_url = \"https://example.invalid/#x\"", 1),
 		"db mode no key":    strings.Replace(base, "[keys]", "[keys]\n", 1) + "", // replaced below
-		"http redirect":     strings.Replace(base, "https://fediu.casa/", "http://fediu.casa/", 1),
+		"http redirect":     strings.Replace(base, "https://example.org/", "http://example.org/", 1),
 		"duplicate client":  base + "\n[[clients]]\nid = \"fedi-bridge\"\nsecret_file = \"y\"\nredirect_uris = [\"https://a.example/cb\"]\n",
 		"no signing key":    strings.Replace(base, "[[keys.signing]]\nfile = \"k.pem\"\ncreated = 2027-01-01T00:00:00Z\n", "", 1),
 	}
@@ -92,11 +92,11 @@ func TestSymmetricKey(t *testing.T) {
 }
 
 func TestLocalpartHosts(t *testing.T) {
-	c, err := load(t, base+"\n[localpart.hosts]\n\"mi.okin-jp.net\" = \"{user}\"\n")
+	c, err := load(t, base+"\n[localpart.hosts]\n\"mi.example.org\" = \"{user}\"\n")
 	if err != nil {
 		t.Fatal(err)
 	}
-	if c.Localpart.For("mi.okin-jp.net") != "{user}" || c.Localpart.For("x") != "{user}={host}" {
+	if c.Localpart.For("mi.example.org") != "{user}" || c.Localpart.For("x") != "{user}={host}" {
 		t.Fatalf("%+v", c.Localpart)
 	}
 }
@@ -143,8 +143,8 @@ func TestOnDead(t *testing.T) {
 	db := strings.Replace(base, "issuer = ", "mode = \"sqlite\"\nissuer = ", 1) +
 		"\n[database]\npath = \"bridge.db\"\n"
 	db = strings.Replace(db, "sub_key_file = \"s\"", "sub_key_file = \"s\"\nupstream_key_file = \"u\"", 1)
-	matrix := "\n[matrix]\nbase_url = \"https://fediu.casa\"\nserver_name = \"fediu.casa\"\n" +
-		"admin_token_file = \"t\"\nadmin_user_id = \"@admin:fediu.casa\"\nprotect = [\"@okin_p:fediu.casa\"]\n"
+	matrix := "\n[matrix]\nbase_url = \"https://example.org\"\nserver_name = \"example.org\"\n" +
+		"admin_token_file = \"t\"\nadmin_user_id = \"@admin:example.org\"\nprotect = [\"@alice:example.org\"]\n"
 	c, err = load(t, db+"\n[on_dead]\nsuspended = \"lock\"\ndeleted = \"logout\"\n"+matrix)
 	if err != nil {
 		t.Fatal(err)
@@ -158,10 +158,10 @@ func TestOnDead(t *testing.T) {
 		"unknown action":         db + "\n[on_dead]\nsuspended = \"ban\"\n" + matrix,
 		"stateless lock":         base + "\n[on_dead]\nsuspended = \"lock\"\n" + matrix,
 		"lock without matrix":    db + "\n[on_dead]\nsuspended = \"lock\"\n",
-		"logout without token":   db + "\n[on_dead]\ndeleted = \"logout\"\n[matrix]\nbase_url = \"https://fediu.casa\"\nserver_name = \"fediu.casa\"\n",
-		"bad protect":            db + "\n[matrix]\nprotect = [\"okin_p\"]\n",
+		"logout without token":   db + "\n[on_dead]\ndeleted = \"logout\"\n[matrix]\nbase_url = \"https://example.org\"\nserver_name = \"example.org\"\n",
+		"bad protect":            db + "\n[matrix]\nprotect = [\"alice\"]\n",
 		"bad admin user":         db + "\n[matrix]\nadmin_user_id = \"admin\"\n",
-		"bad base url":           db + "\n[on_dead]\nsuspended = \"lock\"\n[matrix]\nbase_url = \"fediu.casa\"\nserver_name = \"fediu.casa\"\nadmin_token_file = \"t\"\n",
+		"bad base url":           db + "\n[on_dead]\nsuspended = \"lock\"\n[matrix]\nbase_url = \"example.org\"\nserver_name = \"example.org\"\nadmin_token_file = \"t\"\n",
 	} {
 		if _, err := load(t, body); err == nil {
 			t.Errorf("%s: accepted", name)
@@ -265,14 +265,14 @@ created = 2027-01-01T00:00:00Z
 [[clients]]
 id = "fedi-bridge"
 secret_file = "x"
-redirect_uris = ["https://fediu.casa/_tuwunel/sso/callback/fedi-bridge"]
+redirect_uris = ["https://example.org/_tuwunel/sso/callback/fedi-bridge"]
 [database]
 path = "bridge.db"
 [matrix]
-base_url = "https://fediu.casa"
-server_name = "fediu.casa"
+base_url = "https://example.org"
+server_name = "example.org"
 admin_token_file = "t"
-admin_room_id = "!room:fediu.casa"
+admin_room_id = "!room:example.org"
 `
 	c, err := load(t, full)
 	if err != nil {
@@ -288,14 +288,14 @@ admin_room_id = "!room:fediu.casa"
 		t.Errorf("host_header %q for DNS base_url, want empty", c.Matrix.HostHeader)
 	}
 	loopback := strings.Replace(full,
-		`base_url = "https://fediu.casa"`, `base_url = "http://127.0.0.1:8080"`, 1)
+		`base_url = "https://example.org"`, `base_url = "http://127.0.0.1:8080"`, 1)
 	loopback = strings.Replace(loopback,
-		`server_name = "fediu.casa"`, `server_name = "matrix.fediu.casa"`, 1)
+		`server_name = "example.org"`, `server_name = "matrix.example.org"`, 1)
 	c, err = load(t, loopback)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if c.Matrix.HostHeader != "matrix.fediu.casa" {
+	if c.Matrix.HostHeader != "matrix.example.org" {
 		t.Errorf("host_header %q for loopback base_url, want server_name", c.Matrix.HostHeader)
 	}
 	// An explicit host_header wins over the default.
@@ -307,17 +307,17 @@ admin_room_id = "!room:fediu.casa"
 		t.Errorf("explicit host_header %q, want other.example", c.Matrix.HostHeader)
 	}
 	// Malformed values and a host_header without base_url are refused.
-	for _, bad := range []string{"https://matrix.fediu.casa", "matrix fediu.casa", "matrix.fediu.casa/path"} {
+	for _, bad := range []string{"https://matrix.example.org", "matrix example.org", "matrix.example.org/path"} {
 		if _, err := load(t, loopback+`host_header = "`+bad+`"`+"\n"); err == nil {
 			t.Errorf("host_header %q accepted", bad)
 		}
 	}
 	noBase := strings.Replace(loopback, `base_url = "http://127.0.0.1:8080"`+"\n", "", 1)
-	if _, err := load(t, noBase+`host_header = "matrix.fediu.casa"`+"\n"); err == nil {
+	if _, err := load(t, noBase+`host_header = "matrix.example.org"`+"\n"); err == nil {
 		t.Error("host_header without base_url accepted")
 	}
 	// An alias is not a room ID, and stateless cannot self-link.
-	if _, err := load(t, strings.Replace(full, "!room:fediu.casa", "#admins:fediu.casa", 1)); err == nil {
+	if _, err := load(t, strings.Replace(full, "!room:example.org", "#admins:example.org", 1)); err == nil {
 		t.Error("admin room alias accepted")
 	}
 	stateless := strings.Replace(full, `mode = "sqlite"`, `mode = "stateless"`, 1)

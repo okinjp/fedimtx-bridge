@@ -40,8 +40,8 @@ func matrixEnv(t *testing.T) (*env, *fakeAuth, *fakeMatrixLinker) {
 	e := newEnv(t)
 	fa := &fakeAuth{}
 	e.p.Auth, e.p.Accounts, e.p.Session = fa, fa, true
-	e.p.MatrixServerName = "fediu.casa"
-	ml := &fakeMatrixLinker{password: "hunter2", matrixID: "@existing:fediu.casa"}
+	e.p.MatrixServerName = "example.org"
+	ml := &fakeMatrixLinker{password: "hunter2", matrixID: "@existing:example.org"}
 	e.p.MatrixLink = ml
 	e.up.id.Token = "upstream-token"
 	return e, fa, ml
@@ -82,7 +82,7 @@ func toMatrixPrompt(t *testing.T, e *env, fa *fakeAuth, ml *fakeMatrixLinker) st
 	defer resp.Body.Close()
 	b, _ := io.ReadAll(resp.Body)
 	if resp.StatusCode != http.StatusOK ||
-		!strings.Contains(string(b), "okin@mi.example を @existing:fediu.casa に紐付けますか？") {
+		!strings.Contains(string(b), "alice@mi.example を @existing:example.org に紐付けますか？") {
 		t.Fatalf("expected matrix link question, got %d %s", resp.StatusCode, b)
 	}
 	if fa.creates != 0 || len(ml.associated) != 0 {
@@ -107,7 +107,7 @@ func TestMatrixLinkConfirmAssociatesAndReturnsCode(t *testing.T) {
 	if loc.Query().Get("code") == "" {
 		t.Fatalf("link did not return a code: %s", loc)
 	}
-	if len(ml.associated) != 1 || ml.associated[0] != "fedi-bridge @existing:fediu.casa person-sub" {
+	if len(ml.associated) != 1 || ml.associated[0] != "fedi-bridge @existing:example.org person-sub" {
 		t.Errorf("associated %v", ml.associated)
 	}
 	if fa.creates != 1 || len(fa.matrixLinks) != 1 {
@@ -125,7 +125,7 @@ func TestMatrixLinkConfirmAssociatesAndReturnsCode(t *testing.T) {
 func TestMatrixLinkAlreadyLinkedAddsWithoutAssociate(t *testing.T) {
 	e, fa, ml := matrixEnv(t)
 	fa.matrixExisting = true
-	fa.accts = []AccountInfo{{Host: "mi.example", ID: "9x", Acct: "okin@mi.example", Primary: true}}
+	fa.accts = []AccountInfo{{Host: "mi.example", ID: "9x", Acct: "alice@mi.example", Primary: true}}
 	toMatrixPrompt(t, e, fa, ml)
 	resp, err := e.c.PostForm(e.srv.URL+"/pending-matrix", url.Values{"action": {"link"}})
 	if err != nil {

@@ -41,11 +41,11 @@ func TestLookupAccountIDMastodonSeparatedDomains(t *testing.T) {
 	// ID is read from the API host, the sub is made from the
 	// canonical one, exactly as a login settles it.
 	f := &fakeUpstream{
-		webfinger: `{"subject":"acct:okin@sep.example","links":[{"rel":"self","href":"https://api.sep.example/users/okin"}]}`,
-		mastodon:  `{"id":"42","username":"okin","acct":"okin"}`,
+		webfinger: `{"subject":"acct:alice@sep.example","links":[{"rel":"self","href":"https://api.sep.example/users/okin"}]}`,
+		mastodon:  `{"id":"42","username":"alice","acct":"alice"}`,
 	}
 	hc := &http.Client{Transport: f}
-	canonical, id, err := LookupAccountID(context.Background(), hc, "okin", "sep.example")
+	canonical, id, err := LookupAccountID(context.Background(), hc, "alice", "sep.example")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -59,11 +59,11 @@ func TestLookupAccountIDMastodonSeparatedDomains(t *testing.T) {
 
 func TestLookupAccountIDMisskey(t *testing.T) {
 	f := &fakeUpstream{
-		webfinger: `{"subject":"acct:okin@mi.example","links":[{"rel":"self","href":"https://mi.example/users/9x"}]}`,
-		misskey:   `{"id":"9x","username":"okin","host":null}`,
+		webfinger: `{"subject":"acct:alice@mi.example","links":[{"rel":"self","href":"https://mi.example/users/9x"}]}`,
+		misskey:   `{"id":"9x","username":"alice","host":null}`,
 	}
 	hc := &http.Client{Transport: f}
-	canonical, id, err := LookupAccountID(context.Background(), hc, "okin", "mi.example")
+	canonical, id, err := LookupAccountID(context.Background(), hc, "alice", "mi.example")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -76,12 +76,12 @@ func TestLookupAccountIDMisskey(t *testing.T) {
 // its ID: pre-assigning that sub would link the wrong person.
 func TestLookupAccountIDRefusesOtherAccount(t *testing.T) {
 	f := &fakeUpstream{
-		webfinger: `{"subject":"acct:okin@m.example","links":[]}`,
-		mastodon:  `{"id":"7","username":"okin","acct":"okin@elsewhere.example"}`,
+		webfinger: `{"subject":"acct:alice@m.example","links":[]}`,
+		mastodon:  `{"id":"7","username":"alice","acct":"alice@elsewhere.example"}`,
 		misskey:   `{"id":"9x","username":"someone","host":null}`,
 	}
 	hc := &http.Client{Transport: f}
-	if _, _, err := LookupAccountID(context.Background(), hc, "okin", "m.example"); err == nil {
+	if _, _, err := LookupAccountID(context.Background(), hc, "alice", "m.example"); err == nil {
 		t.Fatal("lookup accepted another account's ID")
 	}
 }

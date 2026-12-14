@@ -4,7 +4,7 @@
 
 ## 1. 目的と範囲
 - Misskey・Mastodon 系のアカウントで本人確認し、下流には普通の OpenID Connect Provider(OP)として見せる
-- 主な下流は Tuwunel(fediu.casa)。ほかの OIDC クライアントも同じ仕組みでつなげる
+- 主な下流は Tuwunel(example.org)。ほかの OIDC クライアントも同じ仕組みでつなげる
 - 範囲外: 上流 API 権限の受け渡し・代理(トークン委譲)、email の代用。将来の検討メモは追記ログに残す
 
 ## 2. 動作モード
@@ -39,7 +39,7 @@
 - 正規ホストは WebFinger の subject のホスト(Mastodon の LOCAL_DOMAIN 側)。小文字化と punycode 化
   - ログイン後にサーバーの WebFinger で subject を引き、サーバーと違うドメインなら、そのドメインの WebFinger がこのサーバーを指すことを確かめる(往復しなければ拒否。他ドメインの名乗りを防ぐ)。Misskey はサーバーのホスト
   - 一時的な失敗(429・5xx・接続失敗)ではサーバーのホストに逃がさずログインを断る(同じ人に別の sub ができるため)
-- ログイン時に acct が一致しても内部 ID が違えば別人として拒否し、管理者に通知(ドメイン再取得による乗っ取り対策)。acct の判定は英字の大小文字を畳んで行う(`Okin@host` と `okin@host` は同じ acct)。保存する acct・username の表記自体は上流のまま変えない
+- ログイン時に acct が一致しても内部 ID が違えば別人として拒否し、管理者に通知(ドメイン再取得による乗っ取り対策)。acct の判定は英字の大小文字を畳んで行う(`Alice@host` と `alice@host` は同じ acct)。保存する acct・username の表記自体は上流のまま変えない
 - DB モードでは、正規ホストと API のあるホスト(Mastodon の WEB_DOMAIN 側)を分けて保存する(`upstream_accounts.api_host`、同じなら空)。正規ホストが確定する時点で確定させ、生存確認と上流トークンの revoke は API ホスト宛てに行う。stateless の revoke は正規ホスト確定より前にサーバー宛てに行うので、この分離の影響を受けない
   - 移行注意: api_host を記録していなかった頃の行は、次回のログインで上書きされて直る(そのログインでの旧トークン revoke も API ホスト宛てになる)。直るまでは生存確認が正規ドメイン宛てになり、届かない場合は保留から猶予期間後に死亡扱いになりうる。on_dead(lock・logout)を有効化するのは、対象者全員が一度再ログインしてからにすること
 
@@ -228,13 +228,13 @@ unique_id_fallbacks = false
 
 ### localpart
 - ブリッジが username クレームで Matrix 用の localpart を渡す
-- 既定テンプレートは `{user}={host}`(例 @okin_p=mi.okin-jp.net:fediu.casa)
+- 既定テンプレートは `{user}={host}`(例 @alice=mi.example.org:example.org)
 - ホストごとにテンプレートを変えられる。素の `{user}` は1ホストまで(起動時に検査)
 - テンプレートの変更は新規作成にだけ効く。小文字化し、Matrix で使えない文字は置き換える
 - DB モードでは localpart は人ごとに一意。置き換えで別の人の localpart と衝突したら、拒否せず `-2`、`-3`、… と接尾辞を付けて一意になるまで進める(既に `-2` で終わる localpart があれば飛ばす)。一度決まった localpart は変わらない。stateless は保存が無いので接尾辞は付かない
 
 ### 既存 Matrix アカウントとの紐づけ
-- 紐づけの実体は Tuwunel の事前承認である。`!admin query oauth associate fedi-bridge @user:fediu.casa --claim sub=<sub>`(承認は24時間・メモリ保持・1回の利用で消費)。次回のログインで sub が一致したら既存アカウントに結ばれる
+- 紐づけの実体は Tuwunel の事前承認である。`!admin query oauth associate fedi-bridge @user:example.org --claim sub=<sub>`(承認は24時間・メモリ保持・1回の利用で消費)。次回のログインで sub が一致したら既存アカウントに結ばれる
 - 自己紐付け(DB モード): 確認画面(5章)の三つ目「Matrix アカウントでログイン」で、その場のフォームに Matrix ID とパスワードを入力する。ブリッジはホームサーバーのログイン API(m.login.password)で確かめ、証明のために作られたデバイスは直ちにログアウトする。パスワードとそのトークンは保存もログ出力もしない。証明できたら「<acct> を @existing:server に紐付けますか？」と確認する。同意したときの動きは、その Matrix アカウントがブリッジに知られているかどうかで分かれる。既に人の記録がある場合(記録済み Matrix ユーザー ID の一致、または記録が無く localpart が一致するブリッジ作成アカウント)は、今回のアカウントをその人へ追加し、その人の sub と localpart で連携元へ戻る。連携元側の紐付けは既にあるので associate は送らない(送れば確定済み紐付けとして拒否される)。人の記録が無いパスワードのみのアカウントでは、管理者トークンで管理部屋へ associate コマンドを送り、人の記録を作って連携元へ戻る。連携元は承認と sub を照合して既存アカウントでログインが成立する。断ったら保持トークンを revoke してエラーを連携元へ返し、新規登録も紐付けもしない
   - 選択肢は `[matrix] base_url`・`server_name`・`admin_token_file`・`admin_room_id` がすべて揃ったときだけ表示する。管理部屋は部屋 ID(`!id:server`)で指定し、別名は受け付けない(解決先が変わりうるため)。管理者トークンの利用者はサーバー管理者で管理部屋に参加していること。ホームサーバーへの接続(base_url)が IP アドレスや localhost で、リバースプロキシがバーチャルホストで振り分けている場合は、Host ヘッダに server_name を既定で送る([matrix] host_header で上書き可)。base_url のホストが DNS 名のときはそのホストをそのまま送る
   - パスワード証明の失敗は、アカウントの有無を漏らさない一つの文言で返す。試行は確認1回につき5回まで(サーバー側で数え、Cookie の再送では戻らない)。ホームサーバー側のログイン制限も下に効く

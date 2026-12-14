@@ -15,7 +15,7 @@ import (
 	"github.com/okinjp/fedimtx-bridge/internal/oidc"
 )
 
-const account = `{"id":"110","username":"okin","acct":"okin","display_name":"おき","avatar":"https://m.example/a.png",
+const account = `{"id":"110","username":"alice","acct":"alice","display_name":"アリス","avatar":"https://m.example/a.png",
 "url":"https://m.example/@okin","uri":"https://m.example/users/okin","bot":false,"locked":false,
 "created_at":"2022-11-01T00:00:00.000Z",
 "fields":[{"name":"x","value":"plain","verified_at":null},
@@ -102,7 +102,7 @@ func login(t *testing.T, m *Mastodon, tg oidc.Target) (map[string]string, error)
 
 func TestLoginAndRevoke(t *testing.T) {
 	f, c, tg := newFake(t, false)
-	m := &Mastodon{HTTP: c, Apps: &MemoryAppStore{}, AppName: "fediu.casa", Website: "https://fediu.casa"}
+	m := &Mastodon{HTTP: c, Apps: &MemoryAppStore{}, AppName: "example.org", Website: "https://example.org"}
 	cb := "https://bridge.example/callback/mastodon"
 	dest, st, err := m.Start(context.Background(), tg, cb)
 	if err != nil {

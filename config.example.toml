@@ -2,11 +2,11 @@
 [server]
 listen = "127.0.0.1:8080"
 # OIDC の iss。後から変えると Tuwunel 側の紐づけが切れる
-issuer = "https://auth.fediu.casa"
+issuer = "https://auth.example.org"
 # stateless | sqlite | postgres
 mode = "stateless"
 # 上流の認可画面に出す名前(既定は issuer のホスト名)
-name = "fediu.casa"
+name = "example.org"
 # 運用者情報のページ。全ページのフッターにリンクが出る(任意、https のみ)
 # operator_url = "https://example.invalid/about"
 
@@ -31,7 +31,7 @@ created = 2027-01-01T00:00:00Z
 [[clients]]
 id = "fedi-bridge"
 secret_file = "/etc/fedimtx-bridge/clients/fedi-bridge.secret"
-redirect_uris = ["https://fediu.casa/_tuwunel/sso/callback/fedi-bridge"]
+redirect_uris = ["https://example.org/_tuwunel/sso/callback/fedi-bridge"]
 
 # 既定オフのクレーム
 [claims]
@@ -44,7 +44,7 @@ locale = false
 template = "{user}={host}"
 # ホストごとの上書き。{host} を含まないテンプレートは1ホストまで
 # [localpart.hosts]
-# "mi.okin-jp.net" = "{user}"
+# "mi.example.org" = "{user}"
 
 # 対象サーバー。mode = "open"(既定)か "allowlist"。deny は常に有効。"*.example" でサブドメインも
 [servers]
@@ -53,7 +53,7 @@ allow = []
 deny = []
 # 私設アドレスへの接続を許すホスト(正確なホスト名の列挙、ワイルドカード不可)。
 # ラボ実証用。そのホストについては SSRF 対策が外れるので、本番では空のままにすること。
-# allow_private_hosts = ["cheripia.lab.okin-jp.net"]
+# allow_private_hosts = ["misskey.lab.example.org"]
 
 # 上流へ同時に出す量の天井(仕様書6章)。ログイン開始と callback は
 # 本人証明の前に届き、入力1件が WebFinger・探査・アプリ登録に増幅
@@ -113,31 +113,31 @@ host_gone = "none"
 [matrix]
 # ホームサーバーの client/admin API が答える場所。管理者トークンが
 # 通るので https を使う(http は閉じたネットワークのラボ用)。
-# base_url = "https://fediu.casa"
+# base_url = "https://example.org"
 # base_url が IP アドレスや localhost で、リバースプロキシが
 # バーチャルホストで振り分けている場合は、Host ヘッダに
 # server_name が既定で使われる(例: base_url =
-# "http://127.0.0.1:8080"、server_name = "matrix.fediu.casa")。
+# "http://127.0.0.1:8080"、server_name = "matrix.example.org")。
 # 別の名前を送りたいときだけ明示する。base_url のホストが
 # DNS 名のときはそのホストがそのまま使われる。
-# host_header = "matrix.fediu.casa"
+# host_header = "matrix.example.org"
 # ユーザー ID の @localpart:server_name の部分。base_url のホストと
 # 違うことがある。whois の associate 文と紐付け確認画面の表示にも
 # 使うので、on_dead が none でも書いておくとよい(未設定なら
 # 確認画面は @localpart のみ表示)。
-# server_name = "fediu.casa"
+# server_name = "example.org"
 # 運用者情報のページ。全ページのフッターにリンクが出る(任意、https のみ)
 # operator_url = "https://example.invalid/about"
 # サーバー管理者ユーザーのアクセストークンを書いたファイル。
 # admin_token_file = "/etc/fedimtx-bridge/matrix-admin.token"
 # その管理者ユーザーの ID。ロック・ログアウトの対象にしない。
-# admin_user_id = "@admin:fediu.casa"
+# admin_user_id = "@admin:example.org"
 # Tuwunel の管理部屋の部屋 ID。自己紐付けの associate コマンドを
 # ここへ送る。別名(#admins:...)ではなく部屋 ID(!id:server)で書く。
 # 管理者トークンの利用者はサーバー管理者で、この部屋に参加していること。
-# admin_room_id = "!roomid:fediu.casa"
+# admin_room_id = "!roomid:example.org"
 # ほかに絶対にロック・ログアウトしない Matrix ユーザー ID。
-# protect = ["@okin_p:fediu.casa"]
+# protect = ["@alice:example.org"]
 
 # 新規作成の関門。0 か false で無効。関門は新規作成時の一回限りで、
 # 既に居る人へのアカウント追加には bot・作成日・件数の関門はかからない

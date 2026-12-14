@@ -36,10 +36,10 @@ func TestSetLocked(t *testing.T) {
 	c, got := server(t, func(w http.ResponseWriter, r *http.Request, s *seen) {
 		json.NewEncoder(w).Encode(map[string]bool{"locked": s.body["locked"].(bool)})
 	})
-	if err := c.SetLocked(ctx, "@okin=mi.example:fediu.casa", true); err != nil {
+	if err := c.SetLocked(ctx, "@alice=mi.example:example.org", true); err != nil {
 		t.Fatal(err)
 	}
-	if err := c.SetLocked(ctx, "@okin=mi.example:fediu.casa", false); err != nil {
+	if err := c.SetLocked(ctx, "@alice=mi.example:example.org", false); err != nil {
 		t.Fatal(err)
 	}
 	if len(*got) != 2 {
@@ -47,7 +47,7 @@ func TestSetLocked(t *testing.T) {
 	}
 	first := (*got)[0]
 	if first.method != "PUT" ||
-		first.path != "/_matrix/client/v1/admin/lock/%40okin%3Dmi.example%3Afediu.casa" ||
+		first.path != "/_matrix/client/v1/admin/lock/%40alice%3Dmi.example%3Aexample.org" ||
 		first.auth != "Bearer admin-token" || first.body["locked"] != true {
 		t.Errorf("lock request %+v", first)
 	}
@@ -103,7 +103,7 @@ func TestLogoutAll(t *testing.T) {
 		}
 		json.NewEncoder(w).Encode(map[string]any{})
 	})
-	n, err := c.LogoutAll(ctx, "@okin=mi.example:fediu.casa")
+	n, err := c.LogoutAll(ctx, "@alice=mi.example:example.org")
 	if err != nil || n != 2 {
 		t.Fatalf("n=%d err=%v", n, err)
 	}
@@ -155,15 +155,15 @@ func TestHostHeaderSentOnEveryPath(t *testing.T) {
 		switch r.URL.Path {
 		case "/_matrix/client/v3/login":
 			json.NewEncoder(w).Encode(map[string]string{
-				"user_id": "@existing:fediu.casa", "access_token": "proof-token", "device_id": "DEV1"})
+				"user_id": "@existing:example.org", "access_token": "proof-token", "device_id": "DEV1"})
 		case "/_matrix/client/v3/logout":
 			json.NewEncoder(w).Encode(map[string]any{})
 		default: // lock
 			json.NewEncoder(w).Encode(map[string]bool{"locked": true})
 		}
 	})
-	c.HostHeader = "matrix.fediu.casa"
-	if err := c.SetLocked(ctx, "@a:fediu.casa", true); err != nil {
+	c.HostHeader = "matrix.example.org"
+	if err := c.SetLocked(ctx, "@a:example.org", true); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := c.VerifyPassword(ctx, "existing", "hunter2"); err != nil {
@@ -173,8 +173,8 @@ func TestHostHeaderSentOnEveryPath(t *testing.T) {
 		t.Fatalf("requests %v, want lock, login, logout", *got)
 	}
 	for _, s := range *got {
-		if s.host != "matrix.fediu.casa" {
-			t.Errorf("%s %s Host %q, want matrix.fediu.casa", s.method, s.path, s.host)
+		if s.host != "matrix.example.org" {
+			t.Errorf("%s %s Host %q, want matrix.example.org", s.method, s.path, s.host)
 		}
 	}
 }

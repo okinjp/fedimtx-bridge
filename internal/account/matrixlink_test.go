@@ -20,7 +20,7 @@ func TestRegisterMatrixCreatesPersonForExistingAccount(t *testing.T) {
 	e := newEnv(t, gate.Config{RejectBots: true, MinAgeDays: 7})
 	var associated string
 	res, err := e.svc.RegisterMatrix(ctx, target("mi.example"), "miauth",
-		id("mi.example", "1", "okin", "tok1"), "@existing:fediu.casa",
+		id("mi.example", "1", "alice", "tok1"), "@existing:example.org",
 		func(sub string) error { associated = sub; return nil })
 	if err != nil {
 		t.Fatal(err)
@@ -35,12 +35,12 @@ func TestRegisterMatrixCreatesPersonForExistingAccount(t *testing.T) {
 	if err != nil || p == nil {
 		t.Fatalf("person %v %v", p, err)
 	}
-	if p.MatrixUserID != "@existing:fediu.casa" || p.Localpart != "existing" {
+	if p.MatrixUserID != "@existing:example.org" || p.Localpart != "existing" {
 		t.Errorf("person %+v", p)
 	}
 	// The next ordinary login finds the same person.
 	res2, err := e.svc.Login(ctx, target("mi.example"), "miauth",
-		id("mi.example", "1", "okin", "tok2"), false)
+		id("mi.example", "1", "alice", "tok2"), false)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -54,7 +54,7 @@ func TestRegisterMatrixCreatesPersonForExistingAccount(t *testing.T) {
 func TestRegisterMatrixAssociateFailureLeavesNothing(t *testing.T) {
 	e := newEnv(t, gate.Config{})
 	_, err := e.svc.RegisterMatrix(ctx, target("mi.example"), "miauth",
-		id("mi.example", "1", "okin", "tok1"), "@existing:fediu.casa",
+		id("mi.example", "1", "alice", "tok1"), "@existing:example.org",
 		func(string) error { return errors.New("admin room unreachable") })
 	if err == nil {
 		t.Fatal("register succeeded despite failed associate")
@@ -80,10 +80,10 @@ func TestRegisterMatrixAssociateRefusalLeavesNothing(t *testing.T) {
 	}
 	called := false
 	_, err := e.svc.RegisterMatrix(ctx, target("mi.example"), "miauth",
-		id("mi.example", "1", "okin", "tok1"), "@existing:fediu.casa",
+		id("mi.example", "1", "alice", "tok1"), "@existing:example.org",
 		func(string) error {
 			called = true
-			return fmt.Errorf("%w: @existing:fediu.casa already has 1 committed OAuth session(s)",
+			return fmt.Errorf("%w: @existing:example.org already has 1 committed OAuth session(s)",
 				matrixadmin.ErrCommandRefused)
 		})
 	if !called {
@@ -109,7 +109,7 @@ func TestRegisterMatrixAssociateRefusalLeavesNothing(t *testing.T) {
 func TestRegisterMatrixAddsToAlreadyLinkedAccount(t *testing.T) {
 	e := newEnv(t, gate.Config{})
 	first, err := e.svc.RegisterMatrix(ctx, target("mi.example"), "miauth",
-		id("mi.example", "1", "okin", "tok1"), "@existing:fediu.casa",
+		id("mi.example", "1", "alice", "tok1"), "@existing:example.org",
 		func(string) error { return nil })
 	if err != nil {
 		t.Fatal(err)
@@ -119,7 +119,7 @@ func TestRegisterMatrixAddsToAlreadyLinkedAccount(t *testing.T) {
 	}
 	sent := false
 	res, err := e.svc.RegisterMatrix(ctx, target("m.example"), "mastodon",
-		id("m.example", "2", "other", "tok2"), "@existing:fediu.casa",
+		id("m.example", "2", "other", "tok2"), "@existing:example.org",
 		func(string) error { sent = true; return nil })
 	if err != nil {
 		t.Fatal(err)
@@ -153,16 +153,16 @@ func TestRegisterMatrixAddsToAlreadyLinkedAccount(t *testing.T) {
 func TestRegisterMatrixAddsToBridgeCreatedAccount(t *testing.T) {
 	e := newEnv(t, gate.Config{})
 	first, err := e.svc.Login(ctx, target("mi.example"), "miauth",
-		id("mi.example", "1", "okin", "tok1"), true)
+		id("mi.example", "1", "alice", "tok1"), true)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if first.Localpart != "okin=mi.example" {
+	if first.Localpart != "alice=mi.example" {
 		t.Fatalf("precondition: localpart %q", first.Localpart)
 	}
 	sent := false
 	res, err := e.svc.RegisterMatrix(ctx, target("m.example"), "mastodon",
-		id("m.example", "2", "other", "tok2"), "@okin=mi.example:fediu.casa",
+		id("m.example", "2", "other", "tok2"), "@alice=mi.example:example.org",
 		func(string) error { sent = true; return nil })
 	if err != nil {
 		t.Fatal(err)
@@ -185,17 +185,17 @@ func TestRegisterMatrixAddsToBridgeCreatedAccount(t *testing.T) {
 func TestRegisterMatrixContradictoryRecordRefused(t *testing.T) {
 	e := newEnv(t, gate.Config{})
 	first, err := e.svc.RegisterMatrix(ctx, target("mi.example"), "miauth",
-		id("mi.example", "1", "okin", "tok1"), "@existing:fediu.casa",
+		id("mi.example", "1", "alice", "tok1"), "@existing:example.org",
 		func(string) error { return nil })
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := e.st.SetMatrixUserID(ctx, first.Sub, "@other:fediu.casa"); err != nil {
+	if err := e.st.SetMatrixUserID(ctx, first.Sub, "@other:example.org"); err != nil {
 		t.Fatal(err)
 	}
 	sent := false
 	_, err = e.svc.RegisterMatrix(ctx, target("m.example"), "mastodon",
-		id("m.example", "2", "other", "tok2"), "@existing:fediu.casa",
+		id("m.example", "2", "other", "tok2"), "@existing:example.org",
 		func(string) error { sent = true; return nil })
 	if err == nil {
 		t.Fatal("link over a contradictory record succeeded")
@@ -230,17 +230,17 @@ func TestRegisterMatrixCooldownFollowsHolder(t *testing.T) {
 	e.svc.UnlinkCooldown = 7 * 24 * time.Hour
 
 	a, err := e.svc.RegisterMatrix(ctx, target("mi.example"), "miauth",
-		id("mi.example", "1", "okin", "tok1"), "@existing:fediu.casa",
+		id("mi.example", "1", "alice", "tok1"), "@existing:example.org",
 		func(string) error { return nil })
 	if err != nil {
 		t.Fatal(err)
 	}
 	if err := e.svc.Link(ctx, a.Sub, target("mi2.example"), "miauth",
-		id("mi2.example", "2", "okin", "tok2")); err != nil {
+		id("mi2.example", "2", "alice", "tok2")); err != nil {
 		t.Fatal(err)
 	}
 	b, err := e.svc.RegisterMatrix(ctx, target("m.example"), "mastodon",
-		id("m.example", "9", "other", "tok9"), "@other:fediu.casa",
+		id("m.example", "9", "other", "tok9"), "@other:example.org",
 		func(string) error { return nil })
 	if err != nil {
 		t.Fatal(err)
@@ -257,7 +257,7 @@ func TestRegisterMatrixCooldownFollowsHolder(t *testing.T) {
 	}
 	// A different person's Matrix account: refused during cooldown.
 	if _, err := e.svc.RegisterMatrix(ctx, target("mi2.example"), "miauth",
-		id("mi2.example", "2", "okin", "tokX"), "@other:fediu.casa",
+		id("mi2.example", "2", "alice", "tokX"), "@other:example.org",
 		func(string) error { return nil }); err == nil {
 		t.Error("joining a different person accepted during cooldown")
 	}
@@ -266,7 +266,7 @@ func TestRegisterMatrixCooldownFollowsHolder(t *testing.T) {
 	}
 	// The former person's Matrix account: exempt, rejoins at once.
 	res, err := e.svc.RegisterMatrix(ctx, target("mi2.example"), "miauth",
-		id("mi2.example", "2", "okin", "tok2b"), "@existing:fediu.casa",
+		id("mi2.example", "2", "alice", "tok2b"), "@existing:example.org",
 		func(string) error { return errors.New("associate must not be sent") })
 	if err != nil {
 		t.Fatal(err)

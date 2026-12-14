@@ -79,7 +79,7 @@ func (o OnDead) Any() bool {
 // user; it is read from a file so it is not in the shared config.
 type Matrix struct {
 	// BaseURL is where the homeserver's client/admin API answers, such
-	// as "https://fediu.casa". http is accepted for a closed lab
+	// as "https://example.org". http is accepted for a closed lab
 	// network; the admin token travels on it, so prefer https.
 	BaseURL string `toml:"base_url"`
 	// HostHeader, when set, is sent as the HTTP Host header instead

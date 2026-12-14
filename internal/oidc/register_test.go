@@ -21,7 +21,7 @@ func toPrompt(t *testing.T, e *env, fa *fakeAuth) string {
 		t.Fatal(err)
 	}
 	resp.Body.Close()
-	resp, err = e.c.PostForm(e.srv.URL+"/authorize", url.Values{"handle": {"@okin@mi.example"}})
+	resp, err = e.c.PostForm(e.srv.URL+"/authorize", url.Values{"handle": {"@alice@mi.example"}})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -42,7 +42,7 @@ func TestRegisterConfirmCreatesAndReturnsDownstream(t *testing.T) {
 	e.p.Auth, e.p.Accounts, e.p.Session = fa, fa, true
 	e.up.id.Token = "upstream-token"
 	body := toPrompt(t, e, fa)
-	for _, want := range []string{"okin@mi.example", "新規登録する", "既存のアカウントでログインする", "戻り先: fediu.casa"} {
+	for _, want := range []string{"alice@mi.example", "新規登録する", "既存のアカウントでログインする", "戻り先: example.org"} {
 		if !strings.Contains(body, want) {
 			t.Errorf("confirmation page missing %q", want)
 		}
@@ -123,15 +123,15 @@ func toLinkPrompt(t *testing.T, e *env, fa *fakeAuth) string {
 	fa.newPerson = false
 	e.up.id.ID, e.up.id.Username = "old1", "oldokin"
 	e.up.id.Token = "existing-token"
-	resp2, err := e.c.PostForm(e.srv.URL+"/authorize", url.Values{"handle": {"@oldokin@mi.example"}})
+	resp2, err := e.c.PostForm(e.srv.URL+"/authorize", url.Values{"handle": {"@oldalice@mi.example"}})
 	if err != nil {
 		t.Fatal(err)
 	}
 	defer resp2.Body.Close()
 	b2, _ := io.ReadAll(resp2.Body)
-	want := "okin@mi.example を @fixed=localpart に紐付けますか？"
+	want := "alice@mi.example を @fixed=localpart に紐付けますか？"
 	if e.p.MatrixServerName != "" {
-		want = "okin@mi.example を @fixed=localpart:" + e.p.MatrixServerName + " に紐付けますか？"
+		want = "alice@mi.example を @fixed=localpart:" + e.p.MatrixServerName + " に紐付けますか？"
 	}
 	if resp2.StatusCode != http.StatusOK || !strings.Contains(string(b2), want) || strings.Contains(string(b2), "このアカウントに紐付け") {
 		t.Fatalf("expected link question, got %d %s", resp2.StatusCode, b2)
@@ -172,7 +172,7 @@ func TestPendingLinkConsentLinksAndReturnsDownstream(t *testing.T) {
 	if loc.Query().Get("code") == "" {
 		t.Fatalf("link answer did not return a code: %s", loc)
 	}
-	if len(fa.linked) != 1 || fa.linked[0] != "person-sub:okin@mi.example" {
+	if len(fa.linked) != 1 || fa.linked[0] != "person-sub:alice@mi.example" {
 		t.Fatalf("linked = %v", fa.linked)
 	}
 	if len(e.up.revoked) != 0 {
@@ -270,7 +270,7 @@ func TestPendingLinkDroppedWhenExistingLoginDenied(t *testing.T) {
 	}
 	resp.Body.Close()
 	e.up.deny = true
-	resp2, err := e.c.PostForm(e.srv.URL+"/authorize", url.Values{"handle": {"@oldokin@mi.example"}})
+	resp2, err := e.c.PostForm(e.srv.URL+"/authorize", url.Values{"handle": {"@oldalice@mi.example"}})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -304,7 +304,7 @@ func TestPendingLinkExpiresDuringExistingLogin(t *testing.T) {
 	noFollow := &http.Client{Jar: e.c.Jar, CheckRedirect: func(req *http.Request, via []*http.Request) error {
 		return http.ErrUseLastResponse
 	}}
-	start, err := noFollow.PostForm(e.srv.URL+"/authorize", url.Values{"handle": {"@oldokin@mi.example"}})
+	start, err := noFollow.PostForm(e.srv.URL+"/authorize", url.Values{"handle": {"@oldalice@mi.example"}})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -340,14 +340,14 @@ func TestRegisterPromptOnlyForNewPersonInDBMode(t *testing.T) {
 	e := newEnv(t)
 	fa := &fakeAuth{}
 	e.p.Auth, e.p.Accounts, e.p.Session = fa, fa, true
-	u := e.login("@okin@mi.example")
+	u := e.login("@alice@mi.example")
 	if u.Query().Get("code") == "" {
 		t.Fatalf("existing login did not return a code: %s", u)
 	}
 	// Stateless: no person exists to protect, no prompt either.
 	e2 := newEnv(t)
 	e2.p.Stateless = true
-	u2 := e2.login("@okin@mi.example")
+	u2 := e2.login("@alice@mi.example")
 	if u2.Query().Get("code") == "" {
 		t.Fatalf("stateless login did not return a code: %s", u2)
 	}
@@ -361,7 +361,7 @@ func TestPendingLinkQuestionNamesMatrixAccount(t *testing.T) {
 	e := newEnv(t)
 	fa := &fakeAuth{}
 	e.p.Auth, e.p.Accounts, e.p.Session = fa, fa, true
-	e.p.MatrixServerName = "fediu.casa"
+	e.p.MatrixServerName = "example.org"
 	e.up.id.Token = "upstream-token"
 	toLinkPrompt(t, e, fa)
 }

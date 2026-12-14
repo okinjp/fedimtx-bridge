@@ -15,7 +15,7 @@ import (
 	"github.com/okinjp/fedimtx-bridge/internal/oidc"
 )
 
-const userJSON = `{"id":"9x","username":"okin","host":null,"name":"おき","avatarUrl":"https://mi.example/a.png",
+const userJSON = `{"id":"9x","username":"alice","host":null,"name":"アリス","avatarUrl":"https://mi.example/a.png",
 "isBot":false,"isLocked":true,"createdAt":"2020-01-02T03:04:05.000Z","updatedAt":"2026-12-01T00:00:00.000Z",
 "birthday":"1999-03-19","lang":"ja","verifiedLinks":["https://okin.example/"]}`
 
@@ -73,7 +73,7 @@ func newFake(t *testing.T) (*fake, *http.Client, oidc.Target) {
 
 func TestMiAuth(t *testing.T) {
 	f, c, tg := newFake(t)
-	m := &MiAuth{HTTP: c, AppName: "fediu.casa ログイン"}
+	m := &MiAuth{HTTP: c, AppName: "example.org ログイン"}
 	dest, st, err := m.Start(context.Background(), tg, "https://bridge.example/callback/miauth")
 	if err != nil {
 		t.Fatal(err)
@@ -97,7 +97,7 @@ func TestMiAuth(t *testing.T) {
 		t.Fatal(err)
 	}
 	if id.ID != "9x" || id.Host != "mi.example" || id.Token != "TOK" || id.Website != "https://okin.example/" ||
-		id.Birthdate != "1999-03-19" || !id.Locked || id.UpdatedAt.IsZero() || id.Profile != tg.API()+"/@okin" {
+		id.Birthdate != "1999-03-19" || !id.Locked || id.UpdatedAt.IsZero() || id.Profile != tg.API()+"/@alice" {
 		t.Fatalf("%+v", id)
 	}
 	if err := m.Revoke(context.Background(), tg, "TOK"); err != nil || len(f.revoked) != 1 || f.revoked[0] != "TOK" {
@@ -134,7 +134,7 @@ func TestOAuth2(t *testing.T) {
 	}
 	ok := httptest.NewRequest("GET", "/cb?code=C&state="+st["state"], nil)
 	id, err := o.Finish(context.Background(), ok, tg, cb, st)
-	if err != nil || id.Token != "OTOK" || id.Username != "okin" {
+	if err != nil || id.Token != "OTOK" || id.Username != "alice" {
 		t.Fatalf("%v %+v", err, id)
 	}
 }
@@ -148,7 +148,7 @@ func TestRemoteUserRefused(t *testing.T) {
 
 func TestClientPage(t *testing.T) {
 	rr := httptest.NewRecorder()
-	ClientPage("https://bridge.example/client", "https://bridge.example/callback/misskey-oauth2", "fediu.casa").ServeHTTP(rr, httptest.NewRequest("GET", "/client", nil))
+	ClientPage("https://bridge.example/client", "https://bridge.example/callback/misskey-oauth2", "example.org").ServeHTTP(rr, httptest.NewRequest("GET", "/client", nil))
 	b := rr.Body.String()
 	if !strings.Contains(b, `<link rel="redirect_uri" href="https://bridge.example/callback/misskey-oauth2">`) ||
 		!strings.Contains(b, `class="h-app"`) || !strings.Contains(rr.Header().Get("Link"), `rel="redirect_uri"`) {

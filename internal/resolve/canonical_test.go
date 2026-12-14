@@ -18,12 +18,12 @@ func TestCanonicalSameHost(t *testing.T) {
 	srv := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "application/jrd+json")
 		u, _ := url.Parse("https://" + r.Host)
-		w.Write([]byte(`{"subject":"acct:okin@` + u.Host + `"}`))
+		w.Write([]byte(`{"subject":"acct:alice@` + u.Host + `"}`))
 	}))
 	defer srv.Close()
 	u, _ := url.Parse(srv.URL)
 	c := &Canonical{HTTP: netguard.Client(netguard.Options{AllowPrivate: true, AnyPort: true}, srv.Client().Transport.(*http.Transport)), Prober: fediprobe.New(0, "t")}
-	h, err := c.Host(context.Background(), oidc.Target{Host: u.Host}, identity.Identity{Software: "mastodon", Username: "okin"})
+	h, err := c.Host(context.Background(), oidc.Target{Host: u.Host}, identity.Identity{Software: "mastodon", Username: "alice"})
 	if err != nil || h != u.Host {
 		t.Fatalf("%q %v", h, err)
 	}
@@ -36,7 +36,7 @@ func TestCanonicalSameHost(t *testing.T) {
 func TestCanonicalClaimRefused(t *testing.T) {
 	// The server claims a domain that does not delegate back to it.
 	srv := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		w.Write([]byte(`{"subject":"acct:okin@mastodon.social"}`))
+		w.Write([]byte(`{"subject":"acct:alice@mastodon.social"}`))
 	}))
 	defer srv.Close()
 	u, _ := url.Parse(srv.URL)
@@ -45,7 +45,7 @@ func TestCanonicalClaimRefused(t *testing.T) {
 		return &http.Response{StatusCode: 404, Body: http.NoBody, Header: http.Header{}}, nil
 	})}
 	c := &Canonical{HTTP: netguard.Client(netguard.Options{AllowPrivate: true, AnyPort: true}, srv.Client().Transport.(*http.Transport)), Prober: p}
-	if h, err := c.Host(context.Background(), oidc.Target{Host: u.Host}, identity.Identity{Software: "mastodon", Username: "okin"}); err == nil {
+	if h, err := c.Host(context.Background(), oidc.Target{Host: u.Host}, identity.Identity{Software: "mastodon", Username: "alice"}); err == nil {
 		t.Fatalf("accepted %q", h)
 	}
 }

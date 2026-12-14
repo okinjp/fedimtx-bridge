@@ -116,8 +116,8 @@ func (f *fakeAuth) Withdraw(_ context.Context, _ string) error {
 func TestDBFlowSessionAndAccountPage(t *testing.T) {
 	e := newEnv(t)
 	fa := &fakeAuth{accts: []AccountInfo{
-		{Host: "mi.example", ID: "9x", Acct: "okin@mi.example", Software: "misskey", Primary: true},
-		{Host: "m.example", ID: "5", Acct: "okin@m.example", Software: "mastodon"},
+		{Host: "mi.example", ID: "9x", Acct: "alice@mi.example", Software: "misskey", Primary: true},
+		{Host: "m.example", ID: "5", Acct: "alice@m.example", Software: "mastodon"},
 	}}
 	e.p.Auth, e.p.Accounts, e.p.Session = fa, fa, true
 	e.up.id.Token = "upstream-token"
@@ -147,7 +147,7 @@ func TestDBFlowSessionAndAccountPage(t *testing.T) {
 
 	// Full login: sub and localpart come from the authenticator, the
 	// upstream token is NOT revoked (DB mode keeps it), session is set.
-	u := e.login("@okin@mi.example")
+	u := e.login("@alice@mi.example")
 	if len(e.up.revoked) != 0 {
 		t.Errorf("DB mode revoked the kept token: %v", e.up.revoked)
 	}
@@ -182,19 +182,19 @@ func TestDBFlowSessionAndAccountPage(t *testing.T) {
 	}
 	body, _ = io.ReadAll(resp.Body)
 	resp.Body.Close()
-	if !strings.Contains(string(body), "okin@mi.example") || !strings.Contains(string(body), "主アカウント") {
+	if !strings.Contains(string(body), "alice@mi.example") || !strings.Contains(string(body), "主アカウント") {
 		t.Errorf("account page body: %s", body)
 	}
 
 	// Link another account: POST starts upstream, callback links and
 	// returns to /account.
-	resp, err = e.c.PostForm(e.srv.URL+"/account/link", url.Values{"handle": {"@okin@mi.example"}})
+	resp, err = e.c.PostForm(e.srv.URL+"/account/link", url.Values{"handle": {"@alice@mi.example"}})
 	if err != nil {
 		t.Fatal(err)
 	}
 	body, _ = io.ReadAll(resp.Body)
 	resp.Body.Close()
-	if len(fa.linked) != 1 || fa.linked[0] != "person-sub:okin@mi.example" {
+	if len(fa.linked) != 1 || fa.linked[0] != "person-sub:alice@mi.example" {
 		t.Errorf("linked: %v (body %s)", fa.linked, body)
 	}
 	if !strings.Contains(string(body), "アカウントを追加しました") {
@@ -249,7 +249,7 @@ func TestCanonicalDifferentFromServer(t *testing.T) {
 	setup := func(e *env) {
 		e.p.Resolver = fakeResolver{host: "web.example"}
 		e.up.id = identity.Identity{Software: "mastodon", Host: "web.example", ID: "5",
-			Username: "Okin", Token: "upstream-token"}
+			Username: "Alice", Token: "upstream-token"}
 		e.p.Canonical = func(context.Context, Target, identity.Identity) (string, error) {
 			return "local.example", nil
 		}
@@ -260,7 +260,7 @@ func TestCanonicalDifferentFromServer(t *testing.T) {
 	setup(e)
 	fa := &fakeAuth{}
 	e.p.Auth, e.p.Accounts, e.p.Session = fa, fa, true
-	if u := e.login("@Okin@local.example"); u.Query().Get("code") == "" {
+	if u := e.login("@Alice@local.example"); u.Query().Get("code") == "" {
 		t.Fatalf("db login: %v", u)
 	}
 	if fa.loginTarget.Host != "local.example" || fa.loginTarget.APIHost != "web.example" {
@@ -272,7 +272,7 @@ func TestCanonicalDifferentFromServer(t *testing.T) {
 	e2 := newEnv(t)
 	setup(e2)
 	e2.p.Stateless = true
-	u := e2.login("@Okin@local.example")
+	u := e2.login("@Alice@local.example")
 	if len(e2.up.revokeTargets) != 1 || e2.up.revokeTargets[0].APIHostOrHost() != "web.example" {
 		t.Errorf("stateless revoke target: %+v", e2.up.revokeTargets)
 	}
@@ -286,8 +286,8 @@ func TestCanonicalDifferentFromServer(t *testing.T) {
 	ub, _ := io.ReadAll(ur.Body)
 	ur.Body.Close()
 	wantSub := identity.Sub(e2.p.SubKey, "local.example", "5")
-	for _, want := range []string{`"sub":"` + wantSub + `"`, `"username":"okin=local.example"`,
-		`"nickname":"Okin"`, `"preferred_username":"Okin@local.example"`} {
+	for _, want := range []string{`"sub":"` + wantSub + `"`, `"username":"alice=local.example"`,
+		`"nickname":"Alice"`, `"preferred_username":"Alice@local.example"`} {
 		if !strings.Contains(string(ub), want) {
 			t.Errorf("userinfo missing %s: %s", want, ub)
 		}
@@ -303,11 +303,11 @@ func TestCanonicalDifferentFromServer(t *testing.T) {
 func TestStepUpBoundaries(t *testing.T) {
 	e := newEnv(t)
 	fa := &fakeAuth{accts: []AccountInfo{
-		{Host: "mi.example", ID: "9x", Acct: "okin@mi.example", Software: "misskey", Primary: true},
-		{Host: "m.example", ID: "5", Acct: "okin@m.example", Software: "mastodon"},
+		{Host: "mi.example", ID: "9x", Acct: "alice@mi.example", Software: "misskey", Primary: true},
+		{Host: "m.example", ID: "5", Acct: "alice@m.example", Software: "mastodon"},
 	}}
 	e.p.Auth, e.p.Accounts, e.p.Session = fa, fa, true
-	e.login("@okin@mi.example")
+	e.login("@alice@mi.example")
 	loginAt := e.now
 
 	post := func(path string, form url.Values) (int, string) {
@@ -347,12 +347,12 @@ func TestStepUpBoundaries(t *testing.T) {
 	// Linking has the longer window: exactly 60 minutes passes, one
 	// second past is refused before any upstream flow starts.
 	e.now = loginAt.Add(60 * time.Minute)
-	if code, body := post("/account/link", url.Values{"handle": {"@okin@mi.example"}}); code != 200 ||
+	if code, body := post("/account/link", url.Values{"handle": {"@alice@mi.example"}}); code != 200 ||
 		len(fa.linked) != 1 {
 		t.Fatalf("link at 60m: %d linked=%v body=%s", code, fa.linked, body)
 	}
 	e.now = loginAt.Add(60*time.Minute + time.Second)
-	if code, body := post("/account/link", url.Values{"handle": {"@okin@mi.example"}}); code != 200 ||
+	if code, body := post("/account/link", url.Values{"handle": {"@alice@mi.example"}}); code != 200 ||
 		!strings.Contains(body, "本人確認のやり直し") || len(fa.linked) != 1 {
 		t.Fatalf("link past 60m: %d linked=%v body=%s", code, fa.linked, body)
 	}
@@ -360,7 +360,7 @@ func TestStepUpBoundaries(t *testing.T) {
 	// Re-authenticating as someone else does not refresh the session:
 	// unlink stays refused afterwards.
 	fa.reauthErr = &UserError{Msg: "紐づいているアカウントで本人確認してください。"}
-	if code, body := post("/account/reauth", url.Values{"handle": {"@okin@mi.example"}}); code != http.StatusForbidden ||
+	if code, body := post("/account/reauth", url.Values{"handle": {"@alice@mi.example"}}); code != http.StatusForbidden ||
 		!strings.Contains(body, "紐づいているアカウント") {
 		t.Fatalf("reauth as someone else: %d %s", code, body)
 	}
@@ -374,7 +374,7 @@ func TestStepUpBoundaries(t *testing.T) {
 	// unlink passes again, and the window runs from the reauth.
 	fa.reauthErr = nil
 	reauthAt := e.now
-	if code, body := post("/account/reauth", url.Values{"handle": {"@okin@mi.example"}}); code != 200 ||
+	if code, body := post("/account/reauth", url.Values{"handle": {"@alice@mi.example"}}); code != 200 ||
 		!strings.Contains(body, "本人確認をやり直しました") {
 		t.Fatalf("reauth: %d %s", code, body)
 	}
@@ -397,10 +397,10 @@ func TestStepUpBoundaries(t *testing.T) {
 func TestSessionGenerationInvalidates(t *testing.T) {
 	e := newEnv(t)
 	fa := &fakeAuth{accts: []AccountInfo{
-		{Host: "mi.example", ID: "9x", Acct: "okin@mi.example", Software: "misskey", Primary: true},
+		{Host: "mi.example", ID: "9x", Acct: "alice@mi.example", Software: "misskey", Primary: true},
 	}}
 	e.p.Auth, e.p.Accounts, e.p.Session = fa, fa, true
-	e.login("@okin@mi.example")
+	e.login("@alice@mi.example")
 	resp, err := e.c.Get(e.srv.URL + "/account")
 	if err != nil || resp.StatusCode != 200 {
 		t.Fatalf("account before bump: %v %v", resp, err)
@@ -430,8 +430,8 @@ func TestSessionGenerationInvalidates(t *testing.T) {
 func TestSessionWithoutAuthTimeNeedsReauth(t *testing.T) {
 	e := newEnv(t)
 	fa := &fakeAuth{accts: []AccountInfo{
-		{Host: "mi.example", ID: "9x", Acct: "okin@mi.example", Software: "misskey", Primary: true},
-		{Host: "m.example", ID: "5", Acct: "okin@m.example", Software: "mastodon"},
+		{Host: "mi.example", ID: "9x", Acct: "alice@mi.example", Software: "misskey", Primary: true},
+		{Host: "m.example", ID: "5", Acct: "alice@m.example", Software: "mastodon"},
 	}}
 	e.p.Auth, e.p.Accounts, e.p.Session = fa, fa, true
 	v, err := e.p.Flow.Seal(sessionPurpose, session{Sub: "person-sub", Gen: 1}, SessionTTL)

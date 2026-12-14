@@ -29,7 +29,7 @@ import (
 const (
 	clientID = "fedi-bridge"
 	secret   = "s3cret"
-	redirect = "https://fediu.casa/_tuwunel/sso/callback/fedi-bridge"
+	redirect = "https://example.org/_tuwunel/sso/callback/fedi-bridge"
 	verifier = "dBjftJeZ4CVP-mB92K27uhbUJU1p1r_wW1gFWFOEjXk-padding"
 )
 
@@ -116,7 +116,7 @@ func newEnv(t *testing.T) *env {
 	k2 := make([]byte, 32)
 	k2[0] = 1
 	cs, _ := seal.New(k2)
-	e.up = &fakeUpstream{id: identity.Identity{Software: "misskey", Host: "mi.example", ID: "9x", Username: "okin", Name: "おき :wave:", Picture: "https://mi.example/a.png"}}
+	e.up = &fakeUpstream{id: identity.Identity{Software: "misskey", Host: "mi.example", ID: "9x", Username: "alice", Name: "アリス :wave:", Picture: "https://mi.example/a.png"}}
 	e.p = &Provider{
 		Keys:    ks,
 		Clients: map[string]*Client{clientID: {ID: clientID, Secret: []byte(secret), RedirectURIs: []string{redirect}}},
@@ -138,7 +138,7 @@ func newEnv(t *testing.T) *env {
 	t.Cleanup(e.srv.Close)
 	jar, _ := cookiejar.New(nil)
 	e.c = &http.Client{Jar: jar, CheckRedirect: func(req *http.Request, via []*http.Request) error {
-		if req.URL.Host == "fediu.casa" {
+		if req.URL.Host == "example.org" {
 			return http.ErrUseLastResponse
 		}
 		return nil
@@ -199,7 +199,7 @@ func tokenForm(code string) url.Values {
 
 func TestFullFlow(t *testing.T) {
 	e := newEnv(t)
-	u := e.login("@okin@mi.example")
+	u := e.login("@alice@mi.example")
 	q := u.Query()
 	if q.Get("state") != "st" || q.Get("iss") != e.srv.URL || q.Get("code") == "" {
 		t.Fatalf("redirect: %v", u)
@@ -234,8 +234,8 @@ func TestFullFlow(t *testing.T) {
 	var ui map[string]any
 	json.NewDecoder(ur.Body).Decode(&ui)
 	ur.Body.Close()
-	if ui["sub"] != wantSub || ui["username"] != "okin=mi.example" || ui["name"] != "おき" ||
-		ui["picture"] != "https://mi.example/a.png" || ui["preferred_username"] != "okin@mi.example" {
+	if ui["sub"] != wantSub || ui["username"] != "alice=mi.example" || ui["name"] != "アリス" ||
+		ui["picture"] != "https://mi.example/a.png" || ui["preferred_username"] != "alice@mi.example" {
 		t.Fatalf("userinfo %v", ui)
 	}
 
@@ -248,7 +248,7 @@ func TestFullFlow(t *testing.T) {
 
 func TestTokenRejects(t *testing.T) {
 	e := newEnv(t)
-	code := e.login("@okin@mi.example").Query().Get("code")
+	code := e.login("@alice@mi.example").Query().Get("code")
 	cases := map[string]func(url.Values){
 		"bad verifier":   func(f url.Values) { f.Set("code_verifier", strings.Repeat("a", 50)) },
 		"bad secret":     func(f url.Values) { f.Set("client_secret", "nope") },
@@ -274,7 +274,7 @@ func TestTokenRejects(t *testing.T) {
 
 func TestBasicAuth(t *testing.T) {
 	e := newEnv(t)
-	code := e.login("@okin@mi.example").Query().Get("code")
+	code := e.login("@alice@mi.example").Query().Get("code")
 	f := tokenForm(code)
 	f.Del("client_secret")
 	f.Del("client_id")
@@ -323,13 +323,13 @@ func TestAuthorizeErrors(t *testing.T) {
 func TestDeniedAndGate(t *testing.T) {
 	e := newEnv(t)
 	e.up.deny = true
-	if u := e.login("@okin@mi.example"); u.Query().Get("error") != "access_denied" {
+	if u := e.login("@alice@mi.example"); u.Query().Get("error") != "access_denied" {
 		t.Errorf("deny: %v", u)
 	}
 	e.up.deny = false
 	e.p.Gate = func(context.Context, identity.Identity, string) error { return &UserError{Msg: "bot は不可"} }
 	e.c.Get(e.authorizeURL(nil))
-	resp, _ := e.c.PostForm(e.srv.URL+"/authorize", url.Values{"handle": {"@okin@mi.example"}})
+	resp, _ := e.c.PostForm(e.srv.URL+"/authorize", url.Values{"handle": {"@alice@mi.example"}})
 	b, _ := io.ReadAll(resp.Body)
 	if resp.StatusCode != http.StatusForbidden || !strings.Contains(string(b), "bot は不可") {
 		t.Errorf("gate: %d", resp.StatusCode)
@@ -376,7 +376,7 @@ func TestCrossOriginLoginRefused(t *testing.T) {
 
 func TestUserinfoRejects(t *testing.T) {
 	e := newEnv(t)
-	code := e.login("@okin@mi.example").Query().Get("code")
+	code := e.login("@alice@mi.example").Query().Get("code")
 	_, m := e.exchange(tokenForm(code))
 	at := m["access_token"].(string)
 	call := func(tok string) int {
@@ -401,7 +401,7 @@ func TestStatelessRevokes(t *testing.T) {
 	e := newEnv(t)
 	e.p.Stateless = true
 	e.up.id.Token = "upstream-token"
-	if u := e.login("@okin@mi.example"); u.Query().Get("code") == "" {
+	if u := e.login("@alice@mi.example"); u.Query().Get("code") == "" {
 		t.Fatalf("login: %v", u)
 	}
 	if len(e.up.revoked) != 1 || e.up.revoked[0] != "upstream-token" {
@@ -410,7 +410,7 @@ func TestStatelessRevokes(t *testing.T) {
 	// A failed revoke still logs in, through the notice page.
 	e.up.revokeErr = errors.New("boom")
 	e.c.Get(e.authorizeURL(nil))
-	resp, _ := e.c.PostForm(e.srv.URL+"/authorize", url.Values{"handle": {"@okin@mi.example"}})
+	resp, _ := e.c.PostForm(e.srv.URL+"/authorize", url.Values{"handle": {"@alice@mi.example"}})
 	b, _ := io.ReadAll(resp.Body)
 	if resp.StatusCode != 200 || !strings.Contains(string(b), "連携アプリ一覧") || !strings.Contains(string(b), "code=") {
 		t.Fatalf("notice: %d %s", resp.StatusCode, b)
@@ -437,7 +437,7 @@ func TestCallbackBusyKeepsFlow(t *testing.T) {
 		t.Fatal(err)
 	}
 	resp.Body.Close()
-	resp, err = e.c.PostForm(e.srv.URL+"/authorize", url.Values{"handle": {"@okin@mi.example"}})
+	resp, err = e.c.PostForm(e.srv.URL+"/authorize", url.Values{"handle": {"@alice@mi.example"}})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -481,7 +481,7 @@ func TestLoginBusyShowsForm(t *testing.T) {
 		t.Fatal(err)
 	}
 	resp.Body.Close()
-	resp, err = e.c.PostForm(e.srv.URL+"/authorize", url.Values{"handle": {"@okin@cold.example"}})
+	resp, err = e.c.PostForm(e.srv.URL+"/authorize", url.Values{"handle": {"@alice@cold.example"}})
 	if err != nil {
 		t.Fatal(err)
 	}

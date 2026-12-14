@@ -17,7 +17,7 @@ func TestVerifyPasswordLogsOutAgain(t *testing.T) {
 		switch r.URL.Path {
 		case "/_matrix/client/v3/login":
 			json.NewEncoder(w).Encode(map[string]string{
-				"user_id": "@existing:fediu.casa", "access_token": "proof-token", "device_id": "DEV1"})
+				"user_id": "@existing:example.org", "access_token": "proof-token", "device_id": "DEV1"})
 		case "/_matrix/client/v3/logout":
 			json.NewEncoder(w).Encode(map[string]any{})
 		default:
@@ -28,7 +28,7 @@ func TestVerifyPasswordLogsOutAgain(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if id != "@existing:fediu.casa" {
+	if id != "@existing:example.org" {
 		t.Errorf("user id %q", id)
 	}
 	if len(*got) != 2 {
@@ -81,7 +81,7 @@ func adminRoom(t *testing.T, replyFor func(command string) string) (*Client, *[]
 			var after []any
 			if reply != "" {
 				after = append(after, map[string]any{
-					"event_id": "$reply", "sender": "@conduit:fediu.casa",
+					"event_id": "$reply", "sender": "@conduit:example.org",
 					"type": "m.room.message", "origin_server_ts": 2,
 					"content": map[string]string{"msgtype": "m.text", "body": reply},
 				})
@@ -91,8 +91,8 @@ func adminRoom(t *testing.T, replyFor func(command string) string) (*Client, *[]
 			t.Errorf("unexpected %s %s", r.Method, r.URL.Path)
 		}
 	})
-	c.AdminRoomID = "!adminroom:fediu.casa"
-	c.ServerName = "fediu.casa"
+	c.AdminRoomID = "!adminroom:example.org"
+	c.ServerName = "example.org"
 	c.replyPoll = time.Millisecond
 	c.replyGrace = time.Millisecond
 	return c, got
@@ -111,14 +111,14 @@ func sends(got []seen) []seen {
 func TestAssociateSendsAdminRoomCommand(t *testing.T) {
 	c, got := adminRoom(t, func(command string) string {
 		if strings.Contains(command, "oauth delete") {
-			return "Deleted 1 OAuth session(s) for @existing:fediu.casa."
+			return "Deleted 1 OAuth session(s) for @existing:example.org."
 		}
-		return "Pending association added for @existing:fediu.casa on provider fedi-bridge."
+		return "Pending association added for @existing:example.org on provider fedi-bridge."
 	})
-	if err := c.Associate(ctx, "fedi-bridge", "@existing:fediu.casa", "sub-abc"); err != nil {
+	if err := c.Associate(ctx, "fedi-bridge", "@existing:example.org", "sub-abc"); err != nil {
 		t.Fatal(err)
 	}
-	reply, err := c.OAuthDeleteReply(ctx, "@existing:fediu.casa")
+	reply, err := c.OAuthDeleteReply(ctx, "@existing:example.org")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -130,12 +130,12 @@ func TestAssociateSendsAdminRoomCommand(t *testing.T) {
 		t.Fatalf("sends %v", put)
 	}
 	for i, want := range []string{
-		"!admin query oauth associate fedi-bridge @existing:fediu.casa --claim sub=sub-abc",
-		"!admin query oauth delete @existing:fediu.casa --force",
+		"!admin query oauth associate fedi-bridge @existing:example.org --claim sub=sub-abc",
+		"!admin query oauth delete @existing:example.org --force",
 	} {
 		r := put[i]
 		if !strings.HasPrefix(r.path,
-			"/_matrix/client/v3/rooms/%21adminroom%3Afediu.casa/send/m.room.message/") {
+			"/_matrix/client/v3/rooms/%21adminroom%3Aexample.org/send/m.room.message/") {
 			t.Errorf("send %d: %s", i, r.path)
 		}
 		if r.auth != "Bearer "+"admin"+"-token" || r.body["body"] != want || r.body["msgtype"] != "m.text" {
@@ -154,10 +154,10 @@ func TestAssociateSendsAdminRoomCommand(t *testing.T) {
 // to a login that silently creates a new Matrix account.
 func TestAssociateRefusalIsAnError(t *testing.T) {
 	c, _ := adminRoom(t, func(string) string {
-		return "@existing:fediu.casa already has 1 committed OAuth session(s); " +
+		return "@existing:example.org already has 1 committed OAuth session(s); " +
 			"the pending claim would be shadowed at login."
 	})
-	reply, err := c.AssociateReply(ctx, "fedi-bridge", "@existing:fediu.casa", "sub-abc")
+	reply, err := c.AssociateReply(ctx, "fedi-bridge", "@existing:example.org", "sub-abc")
 	if !errors.Is(err, ErrCommandRefused) {
 		t.Fatalf("err %v, want ErrCommandRefused", err)
 	}
@@ -172,7 +172,7 @@ func TestAssociateRefusalIsAnError(t *testing.T) {
 func TestAssociateReplyTimeoutIsAnError(t *testing.T) {
 	c, _ := adminRoom(t, func(string) string { return "" })
 	c.ReplyTimeout = 20 * time.Millisecond
-	if _, err := c.AssociateReply(ctx, "fedi-bridge", "@existing:fediu.casa", "sub-abc"); !errors.Is(err, ErrReplyTimeout) {
+	if _, err := c.AssociateReply(ctx, "fedi-bridge", "@existing:example.org", "sub-abc"); !errors.Is(err, ErrReplyTimeout) {
 		t.Fatalf("err %v, want ErrReplyTimeout", err)
 	}
 }
@@ -187,25 +187,25 @@ func TestAssociateIgnoresNonBotReply(t *testing.T) {
 		}
 		json.NewEncoder(w).Encode(map[string]any{"events_after": []any{
 			map[string]any{
-				"event_id": "$other", "sender": "@someone:fediu.casa",
+				"event_id": "$other", "sender": "@someone:example.org",
 				"type": "m.room.message", "origin_server_ts": 2,
 				"content": map[string]string{"msgtype": "m.text",
-					"body": "Pending association added for @existing:fediu.casa."},
+					"body": "Pending association added for @existing:example.org."},
 			},
 		}})
 	})
-	c.AdminRoomID = "!adminroom:fediu.casa"
-	c.ServerName = "fediu.casa"
+	c.AdminRoomID = "!adminroom:example.org"
+	c.ServerName = "example.org"
 	c.replyPoll = time.Millisecond
 	c.ReplyTimeout = 20 * time.Millisecond
-	if err := c.Associate(ctx, "fedi-bridge", "@existing:fediu.casa", "sub-abc"); !errors.Is(err, ErrReplyTimeout) {
+	if err := c.Associate(ctx, "fedi-bridge", "@existing:example.org", "sub-abc"); !errors.Is(err, ErrReplyTimeout) {
 		t.Fatalf("err %v, want ErrReplyTimeout", err)
 	}
 }
 
 func TestAssociateWithoutRoomRefused(t *testing.T) {
 	c, got := server(t, func(w http.ResponseWriter, r *http.Request, s *seen) {})
-	if err := c.Associate(ctx, "fedi-bridge", "@existing:fediu.casa", "sub-abc"); err == nil {
+	if err := c.Associate(ctx, "fedi-bridge", "@existing:example.org", "sub-abc"); err == nil {
 		t.Fatal("associate without admin room succeeded")
 	}
 	if len(*got) != 0 {
@@ -219,12 +219,12 @@ func TestVerifyPasswordNormalisesAtLocalpart(t *testing.T) {
 	for _, tc := range []struct{ typed, want string }{
 		{"@existing", "existing"},
 		{" existing ", "existing"},
-		{"@existing:fediu.casa", "@existing:fediu.casa"},
+		{"@existing:example.org", "@existing:example.org"},
 	} {
 		c, got := server(t, func(w http.ResponseWriter, r *http.Request, s *seen) {
 			if r.URL.Path == "/_matrix/client/v3/login" {
 				json.NewEncoder(w).Encode(map[string]string{
-					"user_id": "@existing:fediu.casa", "access_token": "proof-token", "device_id": "DEV1"})
+					"user_id": "@existing:example.org", "access_token": "proof-token", "device_id": "DEV1"})
 				return
 			}
 			json.NewEncoder(w).Encode(map[string]any{})

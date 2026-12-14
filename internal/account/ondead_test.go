@@ -56,7 +56,7 @@ func (e *env) withMatrix(policy OnDeadPolicy) *fakeDownstream {
 	f := &fakeDownstream{admins: map[string]bool{}}
 	e.svc.OnDead = policy
 	e.svc.Matrix = f
-	e.svc.MatrixServerName = "fediu.casa"
+	e.svc.MatrixServerName = "example.org"
 	return f
 }
 
@@ -86,7 +86,7 @@ func (e *env) revive(t *testing.T, sub, host, uid string) {
 func TestOnDeadNoneTouchesNothing(t *testing.T) {
 	e := newEnv(t, gate.Config{})
 	f := e.withMatrix(OnDeadPolicy{}) // all none, the default
-	res, err := e.svc.Login(ctx, target("mi.example"), "miauth", id("mi.example", "1", "okin", "tok"), true)
+	res, err := e.svc.Login(ctx, target("mi.example"), "miauth", id("mi.example", "1", "alice", "tok"), true)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -103,12 +103,12 @@ func TestOnDeadNoneTouchesNothing(t *testing.T) {
 func TestOnDeadLockAndAutoUnlock(t *testing.T) {
 	e := newEnv(t, gate.Config{})
 	f := e.withMatrix(OnDeadPolicy{Suspended: "lock"})
-	res, err := e.svc.Login(ctx, target("mi.example"), "miauth", id("mi.example", "1", "okin", "tok"), true)
+	res, err := e.svc.Login(ctx, target("mi.example"), "miauth", id("mi.example", "1", "alice", "tok"), true)
 	if err != nil {
 		t.Fatal(err)
 	}
 	e.kill(t, res.Sub, "mi.example", "1", "suspended")
-	if len(f.locks) != 1 || !f.locks[0] || f.users[0] != "@okin=mi.example:fediu.casa" {
+	if len(f.locks) != 1 || !f.locks[0] || f.users[0] != "@alice=mi.example:example.org" {
 		t.Fatalf("locks=%v users=%v", f.locks, f.users)
 	}
 	// Recomputing again while still dead does not lock twice.
@@ -132,7 +132,7 @@ func TestOnDeadLockAndAutoUnlock(t *testing.T) {
 func TestOnDeadLogoutOncePerDeath(t *testing.T) {
 	e := newEnv(t, gate.Config{})
 	f := e.withMatrix(OnDeadPolicy{Deleted: "logout"})
-	res, err := e.svc.Login(ctx, target("mi.example"), "miauth", id("mi.example", "1", "okin", "tok"), true)
+	res, err := e.svc.Login(ctx, target("mi.example"), "miauth", id("mi.example", "1", "alice", "tok"), true)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -157,11 +157,11 @@ func TestOnDeadLogoutOncePerDeath(t *testing.T) {
 func TestOnDeadStrongestActionAndLivingAccount(t *testing.T) {
 	e := newEnv(t, gate.Config{})
 	f := e.withMatrix(OnDeadPolicy{Suspended: "lock", Deleted: "logout"})
-	res, err := e.svc.Login(ctx, target("mi.example"), "miauth", id("mi.example", "1", "okin", "tok"), true)
+	res, err := e.svc.Login(ctx, target("mi.example"), "miauth", id("mi.example", "1", "alice", "tok"), true)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := e.svc.Link(ctx, res.Sub, target("m.example"), "mastodon", id("m.example", "9", "okin", "tok9")); err != nil {
+	if err := e.svc.Link(ctx, res.Sub, target("m.example"), "mastodon", id("m.example", "9", "alice", "tok9")); err != nil {
 		t.Fatal(err)
 	}
 	// One account dead, the other alive: still a valid person, no action.
@@ -179,8 +179,8 @@ func TestOnDeadStrongestActionAndLivingAccount(t *testing.T) {
 func TestOnDeadNeverLocksAdminOrProtected(t *testing.T) {
 	e := newEnv(t, gate.Config{})
 	f := e.withMatrix(OnDeadPolicy{Suspended: "lock", Deleted: "logout"})
-	f.admins["@okin=mi.example:fediu.casa"] = true
-	res, err := e.svc.Login(ctx, target("mi.example"), "miauth", id("mi.example", "1", "okin", "tok"), true)
+	f.admins["@alice=mi.example:example.org"] = true
+	res, err := e.svc.Login(ctx, target("mi.example"), "miauth", id("mi.example", "1", "alice", "tok"), true)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -191,8 +191,8 @@ func TestOnDeadNeverLocksAdminOrProtected(t *testing.T) {
 	// Same for the protect list, with logout.
 	e2 := newEnv(t, gate.Config{})
 	f2 := e2.withMatrix(OnDeadPolicy{Deleted: "logout"})
-	e2.svc.MatrixProtect = []string{"@okin=mi.example:fediu.casa"}
-	res2, err := e2.svc.Login(ctx, target("mi.example"), "miauth", id("mi.example", "1", "okin", "tok"), true)
+	e2.svc.MatrixProtect = []string{"@alice=mi.example:example.org"}
+	res2, err := e2.svc.Login(ctx, target("mi.example"), "miauth", id("mi.example", "1", "alice", "tok"), true)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -205,7 +205,7 @@ func TestOnDeadNeverLocksAdminOrProtected(t *testing.T) {
 func TestOnDeadFailureRetriesAndNotFoundSettles(t *testing.T) {
 	e := newEnv(t, gate.Config{})
 	f := e.withMatrix(OnDeadPolicy{Suspended: "lock"})
-	res, err := e.svc.Login(ctx, target("mi.example"), "miauth", id("mi.example", "1", "okin", "tok"), true)
+	res, err := e.svc.Login(ctx, target("mi.example"), "miauth", id("mi.example", "1", "alice", "tok"), true)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -234,7 +234,7 @@ func TestOnDeadFailureRetriesAndNotFoundSettles(t *testing.T) {
 	e2 := newEnv(t, gate.Config{})
 	f2 := e2.withMatrix(OnDeadPolicy{Suspended: "lock"})
 	f2.notFnd = true
-	res2, err := e2.svc.Login(ctx, target("mi.example"), "miauth", id("mi.example", "1", "okin", "tok"), true)
+	res2, err := e2.svc.Login(ctx, target("mi.example"), "miauth", id("mi.example", "1", "alice", "tok"), true)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -253,16 +253,16 @@ func TestOnDeadFailureRetriesAndNotFoundSettles(t *testing.T) {
 func TestOnDeadRecordedMatrixUserAndWithdrawUnlocks(t *testing.T) {
 	e := newEnv(t, gate.Config{})
 	f := e.withMatrix(OnDeadPolicy{Suspended: "lock"})
-	res, err := e.svc.Login(ctx, target("mi.example"), "miauth", id("mi.example", "1", "okin", "tok"), true)
+	res, err := e.svc.Login(ctx, target("mi.example"), "miauth", id("mi.example", "1", "alice", "tok"), true)
 	if err != nil {
 		t.Fatal(err)
 	}
 	// An existing Matrix account linked by associate is the target.
-	if err := e.st.SetMatrixUserID(ctx, res.Sub, "@existing:fediu.casa"); err != nil {
+	if err := e.st.SetMatrixUserID(ctx, res.Sub, "@existing:example.org"); err != nil {
 		t.Fatal(err)
 	}
 	e.kill(t, res.Sub, "mi.example", "1", "suspended")
-	if len(f.users) != 1 || f.users[0] != "@existing:fediu.casa" {
+	if len(f.users) != 1 || f.users[0] != "@existing:example.org" {
 		t.Fatalf("users %v", f.users)
 	}
 	// Withdrawal takes the bridge's own lock off.

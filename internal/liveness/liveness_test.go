@@ -43,9 +43,9 @@ func checkerFor(t *testing.T, routes map[string]struct {
 	t.Cleanup(srv.Close)
 	c := &Checker{HTTP: srv.Client(), BaseURL: func(store.Account) string { return srv.URL }}
 	a := store.Account{
-		Host: "mi.example", ID: "1", Acct: "okin@mi.example", Username: "okin",
+		Host: "mi.example", ID: "1", Acct: "alice@mi.example", Username: "alice",
 		Software: "misskey", Method: "miauth", Token: "tok",
-		Profile: identity.Identity{Software: "misskey", Host: "mi.example", ID: "1", Username: "okin"},
+		Profile: identity.Identity{Software: "misskey", Host: "mi.example", ID: "1", Username: "alice"},
 	}
 	return c, a
 }
@@ -61,7 +61,7 @@ func route(status int, body string) struct {
 }
 
 func TestProbeMisskey(t *testing.T) {
-	user := `{"id":"1","username":"okin","host":null,"name":"おき","createdAt":"2026-01-01T00:00:00Z"}`
+	user := `{"id":"1","username":"alice","host":null,"name":"アリス","createdAt":"2026-01-01T00:00:00Z"}`
 	cases := []struct {
 		name   string
 		routes map[string]struct {
@@ -78,7 +78,7 @@ func TestProbeMisskey(t *testing.T) {
 		{"deleted flag", map[string]struct {
 			status int
 			body   string
-		}{"/api/i": route(200, `{"id":"1","username":"okin","host":null,"isDeleted":true,"createdAt":"2026-01-01T00:00:00Z"}`)}, "dead", "deleted"},
+		}{"/api/i": route(200, `{"id":"1","username":"alice","host":null,"isDeleted":true,"createdAt":"2026-01-01T00:00:00Z"}`)}, "dead", "deleted"},
 		{"suspended", map[string]struct {
 			status int
 			body   string
@@ -133,7 +133,7 @@ func TestProbeMisskey(t *testing.T) {
 }
 
 func TestProbeMastodon(t *testing.T) {
-	acc := `{"id":"1","username":"okin","acct":"okin","display_name":"おき","created_at":"2026-01-01T00:00:00Z"}`
+	acc := `{"id":"1","username":"alice","acct":"alice","display_name":"アリス","created_at":"2026-01-01T00:00:00Z"}`
 	mk := func(routes map[string]struct {
 		status int
 		body   string
@@ -159,19 +159,19 @@ func TestProbeMastodon(t *testing.T) {
 		{"memorial state", map[string]struct {
 			status int
 			body   string
-		}{"/api/v1/accounts/verify_credentials": route(200, `{"id":"1","username":"okin","acct":"okin","created_at":"2026-01-01T00:00:00Z","state":{"functional":false,"error_code":"memorial"}}`)}, "dead", "memorial"},
+		}{"/api/v1/accounts/verify_credentials": route(200, `{"id":"1","username":"alice","acct":"alice","created_at":"2026-01-01T00:00:00Z","state":{"functional":false,"error_code":"memorial"}}`)}, "dead", "memorial"},
 		{"login disabled state", map[string]struct {
 			status int
 			body   string
-		}{"/api/v1/accounts/verify_credentials": route(200, `{"id":"1","username":"okin","acct":"okin","created_at":"2026-01-01T00:00:00Z","state":{"functional":false,"error_code":"login_disabled"}}`)}, "dead", "suspended"},
+		}{"/api/v1/accounts/verify_credentials": route(200, `{"id":"1","username":"alice","acct":"alice","created_at":"2026-01-01T00:00:00Z","state":{"functional":false,"error_code":"login_disabled"}}`)}, "dead", "suspended"},
 		{"pending holds", map[string]struct {
 			status int
 			body   string
-		}{"/api/v1/accounts/verify_credentials": route(200, `{"id":"1","username":"okin","acct":"okin","created_at":"2026-01-01T00:00:00Z","state":{"functional":false,"error_code":"pending_approval"}}`)}, "held", ""},
+		}{"/api/v1/accounts/verify_credentials": route(200, `{"id":"1","username":"alice","acct":"alice","created_at":"2026-01-01T00:00:00Z","state":{"functional":false,"error_code":"pending_approval"}}`)}, "held", ""},
 		{"2fa holds", map[string]struct {
 			status int
 			body   string
-		}{"/api/v1/accounts/verify_credentials": route(200, `{"id":"1","username":"okin","acct":"okin","created_at":"2026-01-01T00:00:00Z","state":{"functional":false,"error_code":"2fa_required"}}`)}, "held", ""},
+		}{"/api/v1/accounts/verify_credentials": route(200, `{"id":"1","username":"alice","acct":"alice","created_at":"2026-01-01T00:00:00Z","state":{"functional":false,"error_code":"2fa_required"}}`)}, "held", ""},
 		{"401 unlinked", map[string]struct {
 			status int
 			body   string
@@ -181,14 +181,14 @@ func TestProbeMastodon(t *testing.T) {
 			body   string
 		}{
 			"/api/v1/accounts/verify_credentials": route(403, `{"error":"Your login is currently disabled"}`),
-			"/api/v1/accounts/lookup":             route(200, `{"id":"1","username":"okin","acct":"okin","suspended":true,"created_at":"2026-01-01T00:00:00Z"}`),
+			"/api/v1/accounts/lookup":             route(200, `{"id":"1","username":"alice","acct":"alice","suspended":true,"created_at":"2026-01-01T00:00:00Z"}`),
 		}, "dead", "suspended"},
 		{"403 lookup memorial", map[string]struct {
 			status int
 			body   string
 		}{
 			"/api/v1/accounts/verify_credentials": route(403, `{"error":"Your login is currently disabled"}`),
-			"/api/v1/accounts/lookup":             route(200, `{"id":"1","username":"okin","acct":"okin","memorial":true,"created_at":"2026-01-01T00:00:00Z"}`),
+			"/api/v1/accounts/lookup":             route(200, `{"id":"1","username":"alice","acct":"alice","memorial":true,"created_at":"2026-01-01T00:00:00Z"}`),
 		}, "dead", "memorial"},
 		{"403 lookup 404 deleted", map[string]struct {
 			status int
@@ -232,11 +232,11 @@ func TestRunOnceRecordsDeathAndState(t *testing.T) {
 	now := time.Date(2027, 1, 10, 0, 0, 0, 0, time.UTC)
 	st.WithClock(func() time.Time { return now })
 	a := store.Account{
-		Host: "mi.example", ID: "1", Acct: "okin@mi.example", Username: "okin",
+		Host: "mi.example", ID: "1", Acct: "alice@mi.example", Username: "alice",
 		Software: "misskey", Method: "miauth", Token: "tok",
-		Profile: identity.Identity{Software: "misskey", Host: "mi.example", ID: "1", Username: "okin"},
+		Profile: identity.Identity{Software: "misskey", Host: "mi.example", ID: "1", Username: "alice"},
 	}
-	if _, err := st.CreatePerson(ctx, store.Person{Sub: "s1", Localpart: "okin=mi.example"}, a); err != nil {
+	if _, err := st.CreatePerson(ctx, store.Person{Sub: "s1", Localpart: "alice=mi.example"}, a); err != nil {
 		t.Fatal(err)
 	}
 	srv := httptest.NewServer(http.HandlerFunc(fakeUpstream{map[string]struct {
