@@ -9,8 +9,8 @@ import (
 	"sync"
 	"time"
 
-	"gitlab.com/okin-jp-group/fedimtx-bridge/internal/identity"
-	"gitlab.com/okin-jp-group/fedimtx-bridge/internal/oidc"
+	"github.com/okinjp/fedimtx-bridge/internal/identity"
+	"github.com/okinjp/fedimtx-bridge/internal/oidc"
 )
 
 // Config mirrors the [servers] and [gates] sections. Zero disables a limit.

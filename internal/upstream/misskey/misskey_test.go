@@ -11,8 +11,8 @@ import (
 	"strings"
 	"testing"
 
-	"gitlab.com/okin-jp-group/fedimtx-bridge/internal/netguard"
-	"gitlab.com/okin-jp-group/fedimtx-bridge/internal/oidc"
+	"github.com/okinjp/fedimtx-bridge/internal/netguard"
+	"github.com/okinjp/fedimtx-bridge/internal/oidc"
 )
 
 const userJSON = `{"id":"9x","username":"okin","host":null,"name":"おき","avatarUrl":"https://mi.example/a.png",

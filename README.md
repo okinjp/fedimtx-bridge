@@ -7,7 +7,7 @@ Fediverse アカウントを持っている人が、そのアカウントで Mat
 - 仕様: [docs/spec.md](docs/spec.md)
 - 設定例: [config.example.toml](config.example.toml)（全項目にコメントあり）
 - 実装言語: Go（単一の静的バイナリ、CGO 不要）
-- ホスト判定と SSRF 対策は [fediprobe](https://gitlab.com/okin-jp-group/fediprobe) を使います
+- ホスト判定と SSRF 対策は [fediprobe](https://github.com/okinjp/fediprobe) を使います
 
 ## できること
 
@@ -33,7 +33,7 @@ Fediverse アカウントを持っている人が、そのアカウントで Mat
 Go 1.26 以上が必要です。
 
 ```sh
-git clone https://gitlab.com/okin-jp-group/fedimtx-bridge.git
+git clone https://github.com/okinjp/fedimtx-bridge.git
 cd fedimtx-bridge
 CGO_ENABLED=0 go build -trimpath -o fedimtx-bridge ./cmd/fedimtx-bridge
 ```

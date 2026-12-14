@@ -6,8 +6,8 @@ import (
 	"log/slog"
 	"time"
 
-	"gitlab.com/okin-jp-group/fedimtx-bridge/internal/matrixadmin"
-	"gitlab.com/okin-jp-group/fedimtx-bridge/internal/store"
+	"github.com/okinjp/fedimtx-bridge/internal/matrixadmin"
+	"github.com/okinjp/fedimtx-bridge/internal/store"
 )
 
 // OnDeadPolicy is the [on_dead] setting (spec 9): per death reason,

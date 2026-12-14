@@ -8,8 +8,8 @@ import (
 	"testing"
 	"time"
 
-	"gitlab.com/okin-jp-group/fedimtx-bridge/internal/identity"
-	"gitlab.com/okin-jp-group/fedimtx-bridge/internal/store"
+	"github.com/okinjp/fedimtx-bridge/internal/identity"
+	"github.com/okinjp/fedimtx-bridge/internal/store"
 )
 
 var ctx = context.Background()

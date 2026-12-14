@@ -6,7 +6,7 @@ import (
 	"net/http"
 	"time"
 
-	"gitlab.com/okin-jp-group/fedimtx-bridge/internal/keys"
+	"github.com/okinjp/fedimtx-bridge/internal/keys"
 )
 
 // Scopes and claims the bridge answers (spec 10). Unknown scopes are ignored,

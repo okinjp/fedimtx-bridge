@@ -15,12 +15,12 @@ import (
 	"sync"
 	"time"
 
-	"gitlab.com/okin-jp-group/fedimtx-bridge/internal/identity"
-	"gitlab.com/okin-jp-group/fedimtx-bridge/internal/oidc"
-	"gitlab.com/okin-jp-group/fedimtx-bridge/internal/store"
-	"gitlab.com/okin-jp-group/fedimtx-bridge/internal/upstream/mastodon"
-	"gitlab.com/okin-jp-group/fedimtx-bridge/internal/upstream/misskey"
-	"gitlab.com/okin-jp-group/fedimtx-bridge/internal/upstream/uphttp"
+	"github.com/okinjp/fedimtx-bridge/internal/identity"
+	"github.com/okinjp/fedimtx-bridge/internal/oidc"
+	"github.com/okinjp/fedimtx-bridge/internal/store"
+	"github.com/okinjp/fedimtx-bridge/internal/upstream/mastodon"
+	"github.com/okinjp/fedimtx-bridge/internal/upstream/misskey"
+	"github.com/okinjp/fedimtx-bridge/internal/upstream/uphttp"
 )
 
 // Checker runs liveness checks against stored upstream tokens.

@@ -9,8 +9,8 @@ import (
 	"strings"
 	"testing"
 
-	"gitlab.com/okin-jp-group/fedimtx-bridge/internal/identity"
-	"gitlab.com/okin-jp-group/fedimtx-bridge/internal/store"
+	"github.com/okinjp/fedimtx-bridge/internal/identity"
+	"github.com/okinjp/fedimtx-bridge/internal/store"
 )
 
 // seedAdmin makes a config and a DB with one person and a held host.

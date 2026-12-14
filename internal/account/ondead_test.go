@@ -5,9 +5,9 @@ import (
 	"errors"
 	"testing"
 
-	"gitlab.com/okin-jp-group/fedimtx-bridge/internal/gate"
-	"gitlab.com/okin-jp-group/fedimtx-bridge/internal/matrixadmin"
-	"gitlab.com/okin-jp-group/fedimtx-bridge/internal/store"
+	"github.com/okinjp/fedimtx-bridge/internal/gate"
+	"github.com/okinjp/fedimtx-bridge/internal/matrixadmin"
+	"github.com/okinjp/fedimtx-bridge/internal/store"
 )
 
 // fakeDownstream records on_dead calls.

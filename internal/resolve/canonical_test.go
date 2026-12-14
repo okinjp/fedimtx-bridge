@@ -7,11 +7,11 @@ import (
 	"net/url"
 	"testing"
 
-	"gitlab.com/okin-jp-group/fediprobe"
+	"github.com/okinjp/fediprobe"
 
-	"gitlab.com/okin-jp-group/fedimtx-bridge/internal/identity"
-	"gitlab.com/okin-jp-group/fedimtx-bridge/internal/netguard"
-	"gitlab.com/okin-jp-group/fedimtx-bridge/internal/oidc"
+	"github.com/okinjp/fedimtx-bridge/internal/identity"
+	"github.com/okinjp/fedimtx-bridge/internal/netguard"
+	"github.com/okinjp/fedimtx-bridge/internal/oidc"
 )
 
 func TestCanonicalSameHost(t *testing.T) {

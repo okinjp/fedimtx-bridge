@@ -6,10 +6,10 @@ import (
 	"log/slog"
 	"strings"
 
-	"gitlab.com/okin-jp-group/fedimtx-bridge/internal/identity"
-	"gitlab.com/okin-jp-group/fedimtx-bridge/internal/matrixadmin"
-	"gitlab.com/okin-jp-group/fedimtx-bridge/internal/oidc"
-	"gitlab.com/okin-jp-group/fedimtx-bridge/internal/store"
+	"github.com/okinjp/fedimtx-bridge/internal/identity"
+	"github.com/okinjp/fedimtx-bridge/internal/matrixadmin"
+	"github.com/okinjp/fedimtx-bridge/internal/oidc"
+	"github.com/okinjp/fedimtx-bridge/internal/store"
 )
 
 // RegisterMatrix links a proven upstream account to an existing

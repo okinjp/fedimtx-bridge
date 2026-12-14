@@ -20,10 +20,10 @@ import (
 	"github.com/go-jose/go-jose/v4"
 	"github.com/go-jose/go-jose/v4/jwt"
 
-	"gitlab.com/okin-jp-group/fedimtx-bridge/internal/budget"
-	"gitlab.com/okin-jp-group/fedimtx-bridge/internal/identity"
-	"gitlab.com/okin-jp-group/fedimtx-bridge/internal/keys"
-	"gitlab.com/okin-jp-group/fedimtx-bridge/internal/seal"
+	"github.com/okinjp/fedimtx-bridge/internal/budget"
+	"github.com/okinjp/fedimtx-bridge/internal/identity"
+	"github.com/okinjp/fedimtx-bridge/internal/keys"
+	"github.com/okinjp/fedimtx-bridge/internal/seal"
 )
 
 const (

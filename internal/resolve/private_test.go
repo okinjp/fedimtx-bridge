@@ -7,7 +7,7 @@ import (
 	"strings"
 	"testing"
 
-	"gitlab.com/okin-jp-group/fediprobe"
+	"github.com/okinjp/fediprobe"
 )
 
 // The prober's dialer is the bridge's per-host guard: an unlisted private

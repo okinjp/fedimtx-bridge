@@ -12,9 +12,9 @@ import (
 	"net/url"
 	"time"
 
-	"gitlab.com/okin-jp-group/fedimtx-bridge/internal/identity"
-	"gitlab.com/okin-jp-group/fedimtx-bridge/internal/oidc"
-	"gitlab.com/okin-jp-group/fedimtx-bridge/internal/upstream/uphttp"
+	"github.com/okinjp/fedimtx-bridge/internal/identity"
+	"github.com/okinjp/fedimtx-bridge/internal/oidc"
+	"github.com/okinjp/fedimtx-bridge/internal/upstream/uphttp"
 )
 
 // User is the part of Misskey's UserDetailed the bridge reads.

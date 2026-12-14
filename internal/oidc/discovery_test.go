@@ -9,7 +9,7 @@ import (
 	"testing"
 	"time"
 
-	"gitlab.com/okin-jp-group/fedimtx-bridge/internal/keys"
+	"github.com/okinjp/fedimtx-bridge/internal/keys"
 )
 
 func newHandler(t *testing.T) http.Handler {

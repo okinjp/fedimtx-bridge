@@ -3,7 +3,7 @@ package resolve
 import (
 	"testing"
 
-	"gitlab.com/okin-jp-group/fediprobe"
+	"github.com/okinjp/fediprobe"
 )
 
 func TestPick(t *testing.T) {

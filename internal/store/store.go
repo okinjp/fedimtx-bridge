@@ -21,7 +21,7 @@ import (
 	_ "github.com/jackc/pgx/v5/stdlib"
 	_ "modernc.org/sqlite"
 
-	"gitlab.com/okin-jp-group/fedimtx-bridge/internal/identity"
+	"github.com/okinjp/fedimtx-bridge/internal/identity"
 )
 
 // Dialect is sqlite (single node) or postgres (several nodes).

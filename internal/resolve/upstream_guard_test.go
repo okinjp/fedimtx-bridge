@@ -9,9 +9,9 @@ import (
 	"testing"
 	"time"
 
-	"gitlab.com/okin-jp-group/fediprobe"
+	"github.com/okinjp/fediprobe"
 
-	"gitlab.com/okin-jp-group/fedimtx-bridge/internal/budget"
+	"github.com/okinjp/fedimtx-bridge/internal/budget"
 )
 
 // guardEnv is a Resolver over a store that already knows mi.example

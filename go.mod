@@ -1,4 +1,4 @@
-module gitlab.com/okin-jp-group/fedimtx-bridge
+module github.com/okinjp/fedimtx-bridge
 
 go 1.26.0
 
@@ -9,7 +9,7 @@ require (
 
 require (
 	github.com/jackc/pgx/v5 v5.13.0
-	gitlab.com/okin-jp-group/fediprobe v0.0.0-20261211142351-21dc745b1183
+	github.com/okinjp/fediprobe v0.1.0
 	modernc.org/sqlite v1.62.0
 )
 

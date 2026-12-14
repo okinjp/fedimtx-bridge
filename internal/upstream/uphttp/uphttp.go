@@ -12,7 +12,7 @@ import (
 	"encoding/base64"
 	"encoding/json"
 	"fmt"
-	"gitlab.com/okin-jp-group/fedimtx-bridge/internal/oidc"
+	"github.com/okinjp/fedimtx-bridge/internal/oidc"
 	"io"
 	"net/http"
 	"net/url"
@@ -20,7 +20,7 @@ import (
 )
 
 // UserAgent identifies the bridge to upstream servers.
-var UserAgent = "fedimtx-bridge/0 (+https://gitlab.com/okin-jp-group/fedimtx-bridge)"
+var UserAgent = "fedimtx-bridge/0 (+https://github.com/okinjp/fedimtx-bridge)"
 
 // StatusError is a non-2xx answer. Code is Misskey's error.code or the
 // OAuth error, when the body has one.

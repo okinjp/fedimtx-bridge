@@ -7,11 +7,11 @@ import (
 	"fmt"
 	"strings"
 
-	"gitlab.com/okin-jp-group/fedimtx-bridge/internal/config"
-	"gitlab.com/okin-jp-group/fedimtx-bridge/internal/identity"
-	"gitlab.com/okin-jp-group/fedimtx-bridge/internal/matrixadmin"
-	"gitlab.com/okin-jp-group/fedimtx-bridge/internal/netguard"
-	"gitlab.com/okin-jp-group/fedimtx-bridge/internal/resolve"
+	"github.com/okinjp/fedimtx-bridge/internal/config"
+	"github.com/okinjp/fedimtx-bridge/internal/identity"
+	"github.com/okinjp/fedimtx-bridge/internal/matrixadmin"
+	"github.com/okinjp/fedimtx-bridge/internal/netguard"
+	"github.com/okinjp/fedimtx-bridge/internal/resolve"
 )
 
 // Pre-assignment of the downstream association and deletion of

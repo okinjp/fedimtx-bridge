@@ -10,9 +10,9 @@ import (
 	"testing"
 	"time"
 
-	"gitlab.com/okin-jp-group/fedimtx-bridge/internal/budget"
-	"gitlab.com/okin-jp-group/fedimtx-bridge/internal/netguard"
-	"gitlab.com/okin-jp-group/fedimtx-bridge/internal/oidc"
+	"github.com/okinjp/fedimtx-bridge/internal/budget"
+	"github.com/okinjp/fedimtx-bridge/internal/netguard"
+	"github.com/okinjp/fedimtx-bridge/internal/oidc"
 )
 
 const account = `{"id":"110","username":"okin","acct":"okin","display_name":"おき","avatar":"https://m.example/a.png",

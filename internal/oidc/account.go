@@ -7,7 +7,7 @@ import (
 	"net/http"
 	"strings"
 
-	"gitlab.com/okin-jp-group/fedimtx-bridge/internal/budget"
+	"github.com/okinjp/fedimtx-bridge/internal/budget"
 )
 
 // The /account page (DB modes): list linked accounts, link another one

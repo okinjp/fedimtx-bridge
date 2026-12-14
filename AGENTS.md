@@ -57,3 +57,7 @@ go run golang.org/x/vuln/cmd/govulncheck@latest ./...
 - コミットメッセージは日本語で、何をしたか分かるように書きます
 - 依存を更新したら `go mod verify` と CI（check / race / govulncheck / 静的ビルド）を通します
 - リリースはタグで切り、CI の成果物（linux/amd64・arm64 と sha256）を使います
+
+## 名義
+
+コミットは `okinjp <38905988+okinjp@users.noreply.github.com>` 名義で打ちます。AI が書いた変更も、責任を持つ運用者の代理としてこの名義に統一します。

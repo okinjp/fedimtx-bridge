@@ -9,8 +9,8 @@ import (
 	"strings"
 	"time"
 
-	"gitlab.com/okin-jp-group/fedimtx-bridge/internal/config"
-	"gitlab.com/okin-jp-group/fedimtx-bridge/internal/store"
+	"github.com/okinjp/fedimtx-bridge/internal/config"
+	"github.com/okinjp/fedimtx-bridge/internal/store"
 )
 
 // The admin CLI (spec 11, 12) works directly on the database, so it
