@@ -34,8 +34,8 @@ func TestLocalpart(t *testing.T) {
 func TestDisplayName(t *testing.T) {
 	cases := map[[2]string]string{
 		{":blobcat: アリス :ablob_wave@misskey.io:", "alice"}: "アリス",
-		{"  ", "alice"}:         "alice",
-		{":only:", "alice"}:     "alice",
+		{"  ", "alice"}:        "alice",
+		{":only:", "alice"}:    "alice",
 		{"a  b", "x"}:          "a b",
 		{"time 12:30:45", "x"}: "time 12:30:45",
 	}
