@@ -269,3 +269,5 @@ journalctl -u fedimtx-bridge --since '-1 hour' --no-pager | tail -n 20
 ## ライセンス
 
 [MIT](LICENSE)
+
+このレポジトリはえーあいを使っています。 ![AI Slop](https://img.shields.io/badge/AI%20Slop-100%25-yellow)
