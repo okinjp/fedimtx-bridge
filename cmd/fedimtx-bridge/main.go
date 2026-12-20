@@ -223,9 +223,14 @@ func serve(args []string, checkOnly bool) error {
 		return err
 	}
 	lp := cfg.Localpart
+	recommended := make([]oidc.Recommended, len(cfg.Server.Recommended))
+	for i, r := range cfg.Server.Recommended {
+		recommended[i] = oidc.Recommended{Host: r.Host, Name: r.Name}
+	}
 	p := &oidc.Provider{
 		Issuer:           cfg.Server.Issuer,
 		OperatorURL:      cfg.Server.OperatorURL,
+		Recommended:      recommended,
 		MatrixServerName: cfg.Matrix.ServerName,
 		Keys:             ks,
 		Clients:          clients,

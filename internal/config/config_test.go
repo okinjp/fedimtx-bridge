@@ -53,18 +53,37 @@ func TestDefaults(t *testing.T) {
 	}
 }
 
+func TestRecommendedHosts(t *testing.T) {
+	body := strings.Replace(base, "[server]", "[server]\nrecommended = [{host = \"EL.Example.org\", name = \" エリすず \"}, {host = \"mi.example\"}]", 1)
+	c, err := load(t, body)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(c.Server.Recommended) != 2 ||
+		c.Server.Recommended[0].Host != "el.example.org" || c.Server.Recommended[0].Name != "エリすず" ||
+		c.Server.Recommended[1].Host != "mi.example" || c.Server.Recommended[1].Name != "" {
+		t.Fatalf("recommended not normalised: %+v", c.Server.Recommended)
+	}
+}
+
 func TestRejects(t *testing.T) {
 	cases := map[string]string{
-		"http issuer":       strings.Replace(base, "https://auth.example", "http://auth.example", 1),
-		"trailing slash":    strings.Replace(base, "https://auth.example", "https://auth.example/", 1),
-		"unknown key":       base + "\n[extra]\nfoo = 1\n",
-		"http operator":     strings.Replace(base, "[server]", "[server]\noperator_url = \"http://example.invalid/\"", 1),
-		"operator userinfo": strings.Replace(base, "[server]", "[server]\noperator_url = \"https://user@example.invalid/\"", 1),
-		"operator fragment": strings.Replace(base, "[server]", "[server]\noperator_url = \"https://example.invalid/#x\"", 1),
-		"db mode no key":    strings.Replace(base, "[keys]", "[keys]\n", 1) + "", // replaced below
-		"http redirect":     strings.Replace(base, "https://example.org/", "http://example.org/", 1),
-		"duplicate client":  base + "\n[[clients]]\nid = \"fedi-bridge\"\nsecret_file = \"y\"\nredirect_uris = [\"https://a.example/cb\"]\n",
-		"no signing key":    strings.Replace(base, "[[keys.signing]]\nfile = \"k.pem\"\ncreated = 2027-01-01T00:00:00Z\n", "", 1),
+		"http issuer":         strings.Replace(base, "https://auth.example", "http://auth.example", 1),
+		"trailing slash":      strings.Replace(base, "https://auth.example", "https://auth.example/", 1),
+		"unknown key":         base + "\n[extra]\nfoo = 1\n",
+		"recommended scheme":  strings.Replace(base, "[server]", "[server]\nrecommended = [{host = \"https://mi.example\"}]", 1),
+		"recommended acct":    strings.Replace(base, "[server]", "[server]\nrecommended = [{host = \"@alice@mi.example\"}]", 1),
+		"recommended port":    strings.Replace(base, "[server]", "[server]\nrecommended = [{host = \"mi.example:8443\"}]", 1),
+		"recommended empty":   strings.Replace(base, "[server]", "[server]\nrecommended = [{name = \"x\"}]", 1),
+		"recommended dup":     strings.Replace(base, "[server]", "[server]\nrecommended = [{host = \"mi.example\"}, {host = \"MI.example\"}]", 1),
+		"recommended long nm": strings.Replace(base, "[server]", "[server]\nrecommended = [{host = \"mi.example\", name = \""+strings.Repeat("あ", 65)+"\"}]", 1),
+		"http operator":       strings.Replace(base, "[server]", "[server]\noperator_url = \"http://example.invalid/\"", 1),
+		"operator userinfo":   strings.Replace(base, "[server]", "[server]\noperator_url = \"https://user@example.invalid/\"", 1),
+		"operator fragment":   strings.Replace(base, "[server]", "[server]\noperator_url = \"https://example.invalid/#x\"", 1),
+		"db mode no key":      strings.Replace(base, "[keys]", "[keys]\n", 1) + "", // replaced below
+		"http redirect":       strings.Replace(base, "https://example.org/", "http://example.org/", 1),
+		"duplicate client":    base + "\n[[clients]]\nid = \"fedi-bridge\"\nsecret_file = \"y\"\nredirect_uris = [\"https://a.example/cb\"]\n",
+		"no signing key":      strings.Replace(base, "[[keys.signing]]\nfile = \"k.pem\"\ncreated = 2027-01-01T00:00:00Z\n", "", 1),
 	}
 	cases["bare default"] = base + "\n[localpart]\ntemplate = \"{user}\"\n"
 	cases["two bare hosts"] = base + "\n[localpart.hosts]\n\"a.example\" = \"{user}\"\n\"b.example\" = \"x.{user}\"\n"

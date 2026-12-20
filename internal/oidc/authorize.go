@@ -653,6 +653,10 @@ func (p *Provider) issueCode(w http.ResponseWriter, r *http.Request, f *flow, su
 		return
 	}
 	slog.Info("login", "acct", claimID.Acct(), "client", f.ClientID)
+	// The login succeeded: leave the account for the browser's own
+	// history on the login page (spec 10). The value rides out on the
+	// redirect response and the page's script files it away.
+	p.setLastLogin(w, claimID)
 	q := url.Values{"code": {v}, "iss": {p.Issuer}}
 	if f.State != "" {
 		q.Set("state", f.State)
@@ -781,10 +785,14 @@ type pageData struct {
 	// already exists (DB modes): the page otherwise has no entrance.
 	AccountLink bool
 	OperatorURL string
+	// Recommended is the configured server shortcuts shown under the
+	// form (spec 10); page() fills it from the provider.
+	Recommended []Recommended
 }
 
 func (p *Provider) page(w http.ResponseWriter, status int, d pageData) {
 	d.OperatorURL = p.OperatorURL
+	d.Recommended = p.Recommended
 	htmlPageHeader(w)
 	w.WriteHeader(status)
 	_ = pageTmpl.Execute(w, d)
@@ -806,6 +814,16 @@ button{margin-top:.8rem;padding:.6rem 1.2rem;font-size:1rem}` + pageCSS + `</sty
 <input id="handle" name="handle" value="{{.Handle}}" autocomplete="username" autofocus required>
 <button type="submit">続ける</button>
 </form>
+<div id="history" hidden>
+<h2 class="sub">前回使ったアカウント</h2>
+<div id="hist-main"></div>
+<div id="hist-more" hidden></div>
+<button type="button" id="hist-toggle" class="more" hidden></button>
+</div>
+{{if .Recommended}}<h2 class="sub">おすすめのサーバー</h2>
+{{range .Recommended}}<div class="hrow"><form method="post" action="/authorize" class="hform"><input type="hidden" name="handle" value="{{.Host}}"><button type="submit" class="hbtn">{{if .Name}}{{.Name}} <span class="muted">{{.Host}}</span>{{else}}{{.Host}}{{end}} で進む</button></form></div>
+{{end}}{{end}}
+<script src="/history.js" defer></script>
 {{else if .Busy}}<p>少し待って、このページを再読み込みしてください。ログインはまだ完了していません。</p>
 {{else}}<p>ログインを始めたアプリに戻って、もう一度やり直してください。</p>{{end}}
 <p><small>MisskeyとMastodon、そして互換APIのあるサーバーに対応しています。</small></p>

@@ -236,6 +236,17 @@ type Server struct {
 	// OperatorURL, when set, is linked as 運用者情報 in the footer of
 	// every browser page. Optional; empty shows no link.
 	OperatorURL string `toml:"operator_url"`
+	// Recommended lists upstream servers offered as one-tap shortcuts
+	// on the login page (spec 10). Display only: it neither allows nor
+	// denies anything, and an empty list shows nothing.
+	Recommended []RecommendedHost `toml:"recommended"`
+}
+
+// RecommendedHost is one login-page shortcut: a plain upstream host,
+// with an optional display name shown next to it.
+type RecommendedHost struct {
+	Host string `toml:"host"`
+	Name string `toml:"name"`
 }
 
 // Keys points at key files kept outside the database (spec 12).
@@ -297,6 +308,23 @@ func (c *Config) Validate() error {
 	if c.Server.OperatorURL != "" {
 		if err := checkOperatorURL(c.Server.OperatorURL); err != nil {
 			errs = append(errs, err)
+		}
+	}
+	seenRecommended := map[string]bool{}
+	for i := range c.Server.Recommended {
+		r := &c.Server.Recommended[i]
+		r.Host = strings.ToLower(strings.TrimSpace(r.Host))
+		r.Name = strings.TrimSpace(r.Name)
+		if err := checkRecommendedHost(r.Host); err != nil {
+			errs = append(errs, fmt.Errorf("server.recommended[%d]: %w", i, err))
+			continue
+		}
+		if seenRecommended[r.Host] {
+			errs = append(errs, fmt.Errorf("server.recommended[%d]: duplicate host %q", i, r.Host))
+		}
+		seenRecommended[r.Host] = true
+		if len([]rune(r.Name)) > 64 || strings.ContainsAny(r.Name, "\r\n") {
+			errs = append(errs, fmt.Errorf("server.recommended[%d]: name must be at most 64 characters on one line", i))
 		}
 	}
 	if err := checkIssuer(c.Server.Issuer); err != nil {
@@ -594,6 +622,23 @@ func checkOperatorURL(s string) error {
 	u, err := url.Parse(s)
 	if err != nil || u.Scheme != "https" || u.Host == "" || u.User != nil || u.Fragment != "" {
 		return fmt.Errorf("server.operator_url: must be an https URL without userinfo or fragment: %q", s)
+	}
+	return nil
+}
+
+// A recommended host is typed by the user as a bare server name, so it
+// must already be one: no scheme, path, account, port or spaces. (Ports
+// are refused rather than parsed: upstream servers here are named
+// hosts, and a port in a shortcut would be a config mistake.)
+func checkRecommendedHost(s string) error {
+	if s == "" || strings.ContainsAny(s, " \t\r\n/@:") || strings.Contains(s, "..") ||
+		strings.HasPrefix(s, ".") || strings.HasSuffix(s, ".") {
+		return fmt.Errorf("host must be a plain server name: %q", s)
+	}
+	for _, label := range strings.Split(s, ".") {
+		if label == "" {
+			return fmt.Errorf("host must be a plain server name: %q", s)
+		}
 	}
 	return nil
 }

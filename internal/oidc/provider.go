@@ -104,6 +104,14 @@ func (c *Client) checkSecret(s string) bool {
 	return subtle.ConstantTimeCompare(a[:], b[:]) == 1
 }
 
+// Recommended is one upstream server offered as a shortcut on the
+// login page (spec 10). Name is an optional display name; Host is the
+// value submitted, exactly as if the person had typed the server name.
+type Recommended struct {
+	Host string
+	Name string
+}
+
 // Gate decides whether a person may sign in (abuse gates, deny list).
 type Gate func(ctx context.Context, id identity.Identity, sub string) error
 
@@ -201,6 +209,9 @@ type Provider struct {
 	// OperatorURL, when set, is linked as 運用者情報 in the footer of
 	// every browser page.
 	OperatorURL string
+	// Recommended, when non-empty, is shown on the login page as
+	// one-tap server shortcuts (spec 10). Display only.
+	Recommended []Recommended
 	// MatrixServerName is the server_name part of Matrix user IDs
 	// (@localpart:server_name), shown on the pending-link question so
 	// the person sees which Matrix account the new account would join.
@@ -278,6 +289,7 @@ func (p *Provider) now() time.Time {
 // Register adds every endpoint to mux.
 func (p *Provider) Register(mux *http.ServeMux) {
 	(&Handler{Discovery: NewDiscovery(p.Issuer), Keys: p.Keys, Now: p.now}).Register(mux)
+	mux.HandleFunc("GET /history.js", p.historyJS)
 	mux.Handle("GET /authorize", secure(http.HandlerFunc(p.authorize)))
 	mux.Handle("POST /authorize", secure(http.HandlerFunc(p.login)))
 	mux.Handle("GET /callback/{method}", secure(http.HandlerFunc(p.callback)))
@@ -295,7 +307,7 @@ func (p *Provider) Register(mux *http.ServeMux) {
 func secure(h http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		hd := w.Header()
-		hd.Set("Content-Security-Policy", "default-src 'none'; style-src 'unsafe-inline'; img-src 'self'; frame-ancestors 'none'; base-uri 'none'")
+		hd.Set("Content-Security-Policy", "default-src 'none'; script-src 'self'; style-src 'unsafe-inline'; img-src 'self'; frame-ancestors 'none'; base-uri 'none'")
 		hd.Set("X-Frame-Options", "DENY")
 		hd.Set("X-Content-Type-Options", "nosniff")
 		// same-origin, not no-referrer: some browsers serialise

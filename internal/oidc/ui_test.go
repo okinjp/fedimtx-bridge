@@ -3,6 +3,7 @@ package oidc
 import (
 	"io"
 	"net/http"
+	"net/url"
 	"strings"
 	"testing"
 )
@@ -66,6 +67,99 @@ func TestNoOperatorLinkWhenUnset(t *testing.T) {
 	resp.Body.Close()
 	if resp.StatusCode != http.StatusBadRequest || !strings.Contains(string(body), "運用者情報") {
 		t.Errorf("error page: %d %s", resp.StatusCode, body)
+	}
+}
+
+// Recommended servers render as one-tap shortcuts that submit the
+// host, and the (empty) browser-history skeleton plus its script are
+// on the page; without configuration there is no shortcut section.
+func TestLoginPageRecommendedAndHistory(t *testing.T) {
+	e := newEnv(t)
+	e.p.Recommended = []Recommended{
+		{Host: "el.example.org", Name: "エリすず"},
+		{Host: "mi.example"},
+	}
+	resp, err := e.c.Get(e.authorizeURL(nil))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if csp := resp.Header.Get("Content-Security-Policy"); !strings.Contains(csp, "script-src 'self'") {
+		t.Errorf("CSP %q, want script-src 'self' for the history script", csp)
+	}
+	body, _ := io.ReadAll(resp.Body)
+	resp.Body.Close()
+	s := string(body)
+	for _, want := range []string{
+		"おすすめのサーバー",
+		`value="el.example.org"`,
+		"エリすず",
+		`value="mi.example"`,
+		"で進む",
+		`id="history"`,
+		`id="hist-main"`,
+		`id="hist-more"`,
+		`id="hist-toggle"`,
+		`<script src="/history.js" defer></script>`,
+	} {
+		if !strings.Contains(s, want) {
+			t.Errorf("login page missing %q", want)
+		}
+	}
+
+	e2 := newEnv(t)
+	resp, err = e2.c.Get(e2.authorizeURL(nil))
+	if err != nil {
+		t.Fatal(err)
+	}
+	body, _ = io.ReadAll(resp.Body)
+	resp.Body.Close()
+	if strings.Contains(string(body), "おすすめのサーバー") {
+		t.Error("recommended section shown without configuration")
+	}
+
+	resp, err = e.c.Get(e.srv.URL + "/history.js")
+	if err != nil {
+		t.Fatal(err)
+	}
+	body, _ = io.ReadAll(resp.Body)
+	resp.Body.Close()
+	if resp.StatusCode != 200 || !strings.Contains(string(body), "fedimtx-history-v1") {
+		t.Errorf("history.js: %d, missing storage key", resp.StatusCode)
+	}
+}
+
+// A successful login leaves the account in the fmb-last cookie for the
+// browser's own history; a refused upstream login leaves nothing.
+func TestLoginHistoryMarkerOnlyOnSuccess(t *testing.T) {
+	e := newEnv(t)
+	e.login("@alice@mi.example")
+	u, _ := url.Parse(e.srv.URL)
+	found := ""
+	for _, c := range e.c.Jar.Cookies(u) {
+		if c.Name == lastLoginCookie {
+			found = c.Value
+		}
+	}
+	if v, err := url.QueryUnescape(found); err != nil || v != "@alice@mi.example" {
+		t.Errorf("marker cookie = %q, want @alice@mi.example", found)
+	}
+
+	e2 := newEnv(t)
+	e2.up.deny = true
+	resp, err := e2.c.Get(e2.authorizeURL(nil))
+	if err != nil {
+		t.Fatal(err)
+	}
+	resp.Body.Close()
+	resp, err = e2.c.PostForm(e2.srv.URL+"/authorize", url.Values{"handle": {"@alice@mi.example"}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	resp.Body.Close()
+	for _, c := range e2.c.Jar.Cookies(u) {
+		if c.Name == lastLoginCookie {
+			t.Error("marker cookie set on a refused login")
+		}
 	}
 }
 

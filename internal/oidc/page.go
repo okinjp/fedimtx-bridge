@@ -12,6 +12,13 @@ button{background:var(--button-bg);color:var(--fg);border:1px solid var(--border
 a{color:var(--link)}
 .err{color:var(--err)}.notice{color:var(--notice)}
 small{color:var(--muted)}
+.muted{color:var(--muted)}
+h2.sub{font-size:.85rem;color:var(--muted);font-weight:normal;margin:1.4rem 0 .3rem}
+.hrow{display:flex;align-items:stretch;gap:.4rem;margin:.25rem 0}
+.hform{flex:1;display:flex}
+.hbtn{flex:1;padding:.38rem .7rem;font-size:.95rem;text-align:left}
+.hdel{padding:.38rem .6rem;font-size:.95rem;background:none;border:none;color:var(--muted)}
+.more{display:block;padding:.3rem .7rem;background:none;border:none;color:var(--link);font-size:.9rem;text-align:left;cursor:pointer}
 footer{margin-top:2.5rem}
 `
 

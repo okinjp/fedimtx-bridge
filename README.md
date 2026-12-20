@@ -73,6 +73,8 @@ issuer = "https://auth.example.org"
 mode = "sqlite"
 name = "example.org"
 # operator_url = "https://example.org/about"
+# ログイン画面に出すおすすめのサーバー(任意、表示だけの近道)
+# recommended = [{ host = "mi.example.org", name = "みおきー" }]
 
 [keys]
 cookie_key_file   = "/etc/fedimtx-bridge/cookie.key"

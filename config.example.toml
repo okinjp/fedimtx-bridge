@@ -9,6 +9,9 @@ mode = "stateless"
 name = "example.org"
 # 運用者情報のページ。全ページのフッターにリンクが出る(任意、https のみ)
 # operator_url = "https://example.invalid/about"
+# ログイン画面に出すおすすめのサーバー(任意)。押すとそのサーバーで進む。
+# 表示だけの近道で、許可・拒否には影響しない。name は任意
+# recommended = [{ host = "mi.example.org", name = "みおきー" }]
 
 [keys]
 # 鍵は DB と別ファイル・別バックアップ。作り方:
