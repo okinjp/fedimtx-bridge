@@ -10,7 +10,7 @@ require (
 require (
 	github.com/jackc/pgx/v5 v5.13.0
 	github.com/okinjp/fediprobe v0.1.0
-	modernc.org/sqlite v1.62.0
+	modernc.org/sqlite v1.64.0
 )
 
 require (
