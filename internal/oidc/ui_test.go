@@ -100,6 +100,10 @@ func TestLoginPageRecommendedAndHistory(t *testing.T) {
 		`id="hist-more"`,
 		`id="hist-toggle"`,
 		`<script src="/history.js" defer></script>`,
+		// The fold toggle carries class "more" (display:block), which
+		// would override the hidden attribute and show a negative
+		// count at <=3 entries; the stylesheet must pin hidden down.
+		`[hidden]{display:none!important}`,
 	} {
 		if !strings.Contains(s, want) {
 			t.Errorf("login page missing %q", want)

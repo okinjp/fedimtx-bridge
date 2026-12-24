@@ -10,6 +10,7 @@ body{background:var(--bg);color:var(--fg);font-family:system-ui,sans-serif;margi
 input{background:var(--input-bg);color:var(--fg);border:1px solid var(--border);border-radius:.3rem}
 button{background:var(--button-bg);color:var(--fg);border:1px solid var(--border);border-radius:.3rem;cursor:pointer}
 a{color:var(--link)}
+[hidden]{display:none!important}
 .err{color:var(--err)}.notice{color:var(--notice)}
 small{color:var(--muted)}
 .muted{color:var(--muted)}

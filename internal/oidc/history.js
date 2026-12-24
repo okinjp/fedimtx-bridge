@@ -71,7 +71,7 @@
     });
     var folded = list.length - SHOW;
     toggle.hidden = folded <= 0;
-    toggle.textContent = "▸ ほか" + folded + "件";
+    toggle.textContent = folded > 0 ? "▸ ほか" + folded + "件" : "";
   }
   toggle.addEventListener("click", function () {
     var open = more.hidden;
